@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
+import HomeVoyageCompass from "../components/HomeVoyageCompass.vue";
 import OceanIcon from "../components/OceanIcon.vue";
 import { fetchAboutProfile, type AboutProfile } from "../api/about";
 import { fetchArticles, type Article, type ArticleListStats } from "../api/articles";
@@ -29,7 +30,7 @@ const fallbackSettings: SiteSettings = {
     {
       author: "路飞",
       text: "我是要成为海贼王的男人。",
-    }
+    },
   ],
 };
 
@@ -70,6 +71,7 @@ const fallbackArticleStats: ArticleListStats = {
 const route = useRoute();
 const isHome = computed(() => route.path === "/");
 defineOptions({ name: "HomePage" });
+
 const settings = ref<SiteSettings>(fallbackSettings);
 const homeArticles = ref<Article[]>([]);
 const homeArticleStats = ref<ArticleListStats>(fallbackArticleStats);
@@ -91,6 +93,10 @@ const heroParallax = ref(0);
 const visitorLocation = ref<VisitorLocation | null>(null);
 const visitorLocationStatus = ref("正在查询访客位置");
 const clockNow = ref(new Date());
+const featuredCoverFailed = ref(false);
+const seriesCoverFailed = reactive<Record<number, boolean>>({});
+const folioTilt = reactive({ rx: 0, ry: 0 });
+
 const commandLinks = [
   {
     label: "全部文章",
@@ -141,11 +147,19 @@ const ownerLocationName = computed(
 );
 const typedQuote = computed(() => activeQuote.value.text.slice(0, typedCharacters.value));
 const featuredArticle = computed(() => homeArticles.value[0] ?? null);
-const secondaryArticles = computed(() => homeArticles.value.slice(1, 4));
-const articleCategories = computed(() => homeArticleStats.value.categories.slice(0, 5));
+const secondaryArticles = computed(() => homeArticles.value.slice(1, 6));
+const articleCategories = computed(() => homeArticleStats.value.categories.slice(0, 6));
+const maxCategoryCount = computed(() =>
+  Math.max(1, ...articleCategories.value.map((item) => item.count)),
+);
 const articleTags = computed(() => homeArticleStats.value.tags.slice(0, 12));
-const featuredSeries = computed(() => homeSeries.value.slice(0, 2));
+const featuredSeries = computed(() => homeSeries.value.slice(0, 3));
 const latestNotes = computed(() => homeNotes.value.slice(0, 3));
+const homeProfileStack = computed(() => {
+  const stack = homeProfile.value.site_stack?.filter(Boolean) ?? [];
+  if (stack.length) return stack.slice(0, 5);
+  return (homeProfile.value.interests ?? []).filter(Boolean).slice(0, 5);
+});
 const visibleCommandLinks = computed(() =>
   commandLinks.filter((command) => {
     if (command.to === "/gallery") return homeGalleryEntryVisible.value;
@@ -161,7 +175,6 @@ const currentTimeText = computed(() =>
     hour12: false,
   }).format(clockNow.value),
 );
-const currentTimeCharacters = computed(() => currentTimeText.value.split(""));
 const currentDateText = computed(() =>
   new Intl.DateTimeFormat("zh-CN", {
     year: "numeric",
@@ -195,10 +208,10 @@ const latestArticleDate = computed(() =>
     ? formatArticleDate(featuredArticle.value)
     : homeArticlesLoading.value
       ? "读取中"
-      : "等待首篇文章",
+      : "待更新",
 );
 const writingStatusText = computed(() => {
-  if (homeArticleTotal.value > 0) return `已收录 ${homeArticleTotal.value} 篇文章`;
+  if (homeArticleTotal.value > 0) return `已收录 ${homeArticleTotal.value} 篇航海日志`;
   if (homeArticlesLoading.value) return "正在整理最近内容";
   return "持续记录技术与生活";
 });
@@ -219,9 +232,68 @@ const distanceText = computed(() => {
   }
 
   return distance >= 100
-    ? `你距离站长约 ${Math.round(distance)} 公里`
-    : `你距离站长约 ${distance.toFixed(1)} 公里`;
+    ? `距离站长约 ${Math.round(distance)} km`
+    : `距离站长约 ${distance.toFixed(1)} km`;
 });
+const featuredFolioStyle = computed(() => {
+  if (folioTilt.rx === 0 && folioTilt.ry === 0) return undefined;
+  return {
+    transform: `perspective(1100px) rotateX(${folioTilt.rx.toFixed(2)}deg) rotateY(${folioTilt.ry.toFixed(2)}deg)`,
+  };
+});
+
+watch(
+  () => featuredArticle.value?.cover_image_url,
+  () => {
+    featuredCoverFailed.value = false;
+  },
+);
+
+function handleFolioMove(event: PointerEvent) {
+  if (event.pointerType === "touch") return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const el = event.currentTarget as HTMLElement | null;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const nx = (event.clientX - rect.left) / rect.width - 0.5;
+  const ny = (event.clientY - rect.top) / rect.height - 0.5;
+  folioTilt.ry = nx * 3.2;
+  folioTilt.rx = -ny * 2.6;
+}
+
+function handleFolioLeave() {
+  folioTilt.rx = 0;
+  folioTilt.ry = 0;
+}
+
+function stripMarkdownText(markdown: string) {
+  return markdown
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#+\s+/gm, "")
+    .replace(/[>*_`~|-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function articleExcerpt(article: Article, maxLength = 120) {
+  const summary = (article.summary ?? "").trim();
+  if (summary && summary !== article.title.trim()) {
+    return summary.length > maxLength ? `${summary.slice(0, maxLength)}…` : summary;
+  }
+  const plain = stripMarkdownText(article.content_markdown ?? "").replace(article.title.trim(), "").trim();
+  if (!plain) return "打开文章查看完整记录与实践细节。";
+  return plain.length > maxLength ? `${plain.slice(0, maxLength)}…` : plain;
+}
+
+function noteExcerpt(markdown: string) {
+  const plain = stripMarkdownText(markdown);
+  if (!plain) return "记录了一段图文动态";
+  return plain.length > 76 ? `${plain.slice(0, 76)}…` : plain;
+}
+
 function formatArticleDate(article: Article) {
   const value = article.published_at ?? article.created_at;
   return new Intl.DateTimeFormat("zh-CN", {
@@ -239,15 +311,6 @@ function formatFullDate(value: string | null) {
     month: "short",
     day: "numeric",
   }).format(new Date(value));
-}
-
-function noteExcerpt(markdown: string) {
-  return markdown
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/[#>*_`[\]()!-]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 88);
 }
 
 function createEmptyArticleStats(): ArticleListStats {
@@ -407,31 +470,31 @@ function handleScroll() {
 }
 
 function observeCards() {
-  const board = document.querySelector<HTMLElement>(".home-content-flow");
+  const board = document.querySelector<HTMLElement>(".deck-flow");
   if (!board) return;
 
-  board.classList.add("cards-motion-ready");
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    board.querySelectorAll<HTMLElement>(".deck-reveal").forEach((item) => {
+      item.classList.add("is-visible");
+    });
+    return;
+  }
+
+  board.classList.add("deck-motion-ready");
   cardObserver ??= new IntersectionObserver(
     (entries) => {
       entries.forEach((entry) => {
-        const card = entry.target as HTMLElement;
-        card.classList.toggle("card-in-view", entry.isIntersecting);
-        if (!entry.isIntersecting || card.classList.contains("card-visible")) return;
-
-        card.classList.add("card-revealing", "card-visible");
-        const handleRevealEnd = (event: AnimationEvent) => {
-          if (event.target !== card) return;
-          card.classList.remove("card-revealing");
-          card.removeEventListener("animationend", handleRevealEnd);
-        };
-        card.addEventListener("animationend", handleRevealEnd);
+        const el = entry.target as HTMLElement;
+        if (!entry.isIntersecting || el.classList.contains("is-visible")) return;
+        el.classList.add("is-visible");
+        cardObserver?.unobserve(el);
       });
     },
-    { threshold: 0.18, rootMargin: "0px 0px -6% 0px" },
+    { threshold: 0.1, rootMargin: "0px 0px -4% 0px" },
   );
 
   board
-    .querySelectorAll<HTMLElement>(".home-reveal:not([data-reveal-observed])")
+    .querySelectorAll<HTMLElement>(".deck-reveal:not([data-reveal-observed])")
     .forEach((item, index) => {
       item.dataset.revealObserved = "true";
       item.style.setProperty("--reveal-delay", `${(index % 4) * 55}ms`);
@@ -521,157 +584,374 @@ onBeforeUnmount(() => {
     </section>
 
     <main class="content-shell">
-      <section id="articles" class="content-section cards-section">
-        <div class="compact-board-heading text-left">
-          <h2>航海日志</h2>
-          <span>{{ homeArticlesStatus }} · {{ homeArticleTotal }} 篇记录</span>
-        </div>
+      <div class="horizon-blend" aria-hidden="true"></div>
 
-        <div class="home-content-flow">
-          <div class="home-lead-row">
+      <section id="articles" class="deck-section">
+        <header class="deck-header">
+          <h2>航海日志</h2>
+          <p class="deck-telemetry">
+            <span>{{ homeArticlesStatus }}</span>
+            <i></i>
+            <span>{{ homeArticleTotal }} 篇记录</span>
+            <i></i>
+            <span>驻泊 · {{ ownerLocationName }}</span>
+          </p>
+        </header>
+
+        <div class="deck-flow">
+          <!-- 第一乐章：帆布纸面头版日志 + 实时 3D 交互罗盘仪 -->
+          <div class="deck-lead-band">
             <RouterLink
               v-if="featuredArticle"
-              class="home-featured-log home-reveal"
+              class="featured-folio deck-reveal"
+              :style="featuredFolioStyle"
               :to="{ path: `/articles/${featuredArticle.slug}` }"
+              @pointermove="handleFolioMove"
+              @pointerleave="handleFolioLeave"
             >
-              <div class="home-panel-heading">
-                <strong>最新文章</strong>
-                <time><OceanIcon name="time" :size="18" />{{ formatFullDate(featuredArticle.published_at ?? featuredArticle.created_at) }}</time>
+              <div class="folio-top-bar">
+                <div class="folio-badges">
+                  <span class="folio-stamp">头版日志</span>
+                  <span v-if="featuredArticle.category" class="folio-category">{{ featuredArticle.category }}</span>
+                </div>
+                <time class="folio-date">
+                  <OceanIcon name="time" :size="18" />
+                  {{ formatFullDate(featuredArticle.published_at ?? featuredArticle.created_at) }}
+                </time>
               </div>
-              <h3>{{ featuredArticle.title }}</h3>
-              <p>{{ featuredArticle.summary || "打开文章查看完整记录。" }}</p>
-              <span class="home-featured-meta"><OceanIcon name="views" :size="18" />{{ featuredArticle.views }} 阅读 <i></i> {{ featuredArticle.likes }} 喜欢</span>
+
+              <div
+                class="folio-body"
+                :class="{ 'has-cover': Boolean(featuredArticle.cover_image_url) && !featuredCoverFailed }"
+              >
+                <div class="folio-copy">
+                  <h3>{{ featuredArticle.title }}</h3>
+                  <p class="folio-excerpt">{{ articleExcerpt(featuredArticle, 140) }}</p>
+                  <div v-if="featuredArticle.tags.length" class="folio-tags">
+                    <span v-for="tag in featuredArticle.tags.slice(0, 4)" :key="tag">#{{ tag }}</span>
+                  </div>
+                </div>
+
+                <figure
+                  v-if="featuredArticle.cover_image_url && !featuredCoverFailed"
+                  class="folio-cover"
+                >
+                  <img
+                    :src="featuredArticle.cover_image_url"
+                    :alt="featuredArticle.title"
+                    loading="lazy"
+                    @error="featuredCoverFailed = true"
+                  />
+                </figure>
+              </div>
+
+              <div class="folio-footer">
+                <span class="folio-metrics">
+                  <OceanIcon name="views" :size="18" />
+                  {{ featuredArticle.views }} 阅读
+                  <i aria-hidden="true"></i>
+                  {{ featuredArticle.likes }} 喜欢
+                </span>
+                <span class="folio-cta">
+                  展开阅读
+                  <OceanIcon name="next" :size="18" />
+                </span>
+              </div>
             </RouterLink>
-            <article v-else class="home-featured-log home-reveal">
-              <div class="home-panel-heading"><strong>最新文章</strong></div>
-              <h3>{{ homeArticlesLoading ? "正在整理最近内容" : homeArticlesStatus }}</h3>
-              <p>有新文章时会出现在这里。</p>
-              <RouterLink :to="{ path: '/articles', query: { view: 'archive' } }">进入全部文章</RouterLink>
+
+            <article v-else class="featured-folio featured-folio-empty deck-reveal">
+              <div class="folio-top-bar">
+                <span class="folio-stamp">头版日志</span>
+              </div>
+              <div class="folio-copy">
+                <h3>{{ homeArticlesLoading ? "正在整理最近内容" : homeArticlesStatus }}</h3>
+                <p class="folio-excerpt">有新文章发布时会停泊在这里，等待你的翻阅。</p>
+              </div>
+              <div class="folio-footer">
+                <RouterLink class="folio-cta" :to="{ path: '/articles', query: { view: 'archive' } }">
+                  进入全部文章
+                  <OceanIcon name="next" :size="18" />
+                </RouterLink>
+              </div>
             </article>
 
-            <aside class="home-voyage-status home-reveal" aria-label="航行状态">
-              <div class="home-status-heading">
-                <span class="signal-light" aria-hidden="true"></span>
-                <h3>航行状态</h3>
+            <aside class="voyage-instrument deck-reveal" aria-label="航行状态与 3D 罗盘">
+              <HomeVoyageCompass :heading-label="ownerLocationName" />
+
+              <div class="instrument-clock-block">
+                <div class="instrument-status-row">
+                  <span class="signal-light" aria-hidden="true"></span>
+                  <span class="instrument-status-text">{{ writingStatusText }}</span>
+                </div>
+                <div class="instrument-time-row">
+                  <strong class="ship-clock">{{ currentTimeText }}</strong>
+                  <span class="ship-date">{{ currentDateText }}</span>
+                </div>
               </div>
-              <strong class="home-writing-status">{{ writingStatusText }}</strong>
-              <div class="home-clock-line">
-                <strong class="time-digits" :aria-label="currentTimeText">
-                  <span
-                    v-for="(character, index) in currentTimeCharacters"
-                    :key="`${index}-${character}`"
-                    aria-hidden="true"
-                    :style="{ '--digit-index': index }"
-                  >{{ character }}</span>
-                </strong>
-                <span>{{ currentDateText }}</span>
+
+              <div class="instrument-stats">
+                <div>
+                  <b>{{ siteRunningDaysText }}</b>
+                  <span>天运行</span>
+                </div>
+                <div>
+                  <b>{{ homeArticleTotal }}</b>
+                  <span>篇记录</span>
+                </div>
+                <div>
+                  <b>{{ latestArticleDate }}</b>
+                  <span>最近更新</span>
+                </div>
               </div>
-              <div class="home-status-grid">
-                <span><b>{{ siteRunningDaysText }}</b> 天运行</span>
-                <span><b>{{ homeArticleTotal }}</b> 篇记录</span>
-                <span><b>{{ latestArticleDate }}</b> 最近更新</span>
-              </div>
-              <div class="home-visitor-line">
-                <span><OceanIcon name="location" :size="18" />欢迎靠岸 · {{ visitorLocationText }}</span>
+
+              <div class="instrument-visitor">
+                <span class="visitor-port">
+                  <OceanIcon name="location" :size="18" />
+                  欢迎靠岸 · {{ visitorLocationText }}
+                </span>
                 <small>{{ distanceText }} · {{ visitorIpText }}</small>
               </div>
             </aside>
           </div>
 
-          <section class="home-next-stops home-reveal" aria-labelledby="home-next-stops-title">
-            <div class="home-next-stops-heading"><p class="panel-kicker">继续航行</p><h3 id="home-next-stops-title">下一站</h3><small>从这里选择你的阅读方式</small></div>
-            <RouterLink
-              v-for="command in visibleCommandLinks"
-              :key="command.label"
-              :class="`tone-${command.tone}`"
-              :to="command.to"
-            >
-              <OceanIcon class="home-route-icon" :name="command.icon" :size="30" />
-              <span><strong>{{ command.label }}</strong><small>{{ command.caption }}</small></span>
-            </RouterLink>
-          </section>
-
-          <div class="home-reading-layout">
-            <section class="home-reading-feed home-reveal" aria-labelledby="home-reading-title">
-              <div class="home-section-heading">
-                <div><p class="panel-kicker">航海日志</p><h3 id="home-reading-title">最近记录</h3></div>
-                <RouterLink :to="{ path: '/articles', query: { view: 'archive' } }">全部文章</RouterLink>
-              </div>
+          <!-- 第二乐章：航线导览带 -->
+          <nav class="waypoint-rail deck-reveal" aria-labelledby="home-next-stops-title">
+            <div class="waypoint-intro">
+              <h3 id="home-next-stops-title">下一站</h3>
+              <p>选择你的阅读与探索方式</p>
+            </div>
+            <div class="waypoint-track">
               <RouterLink
-                v-for="(article, index) in secondaryArticles"
-                :key="article.id"
-                class="home-article-row"
-                :to="{ path: `/articles/${article.slug}` }"
+                v-for="command in visibleCommandLinks"
+                :key="command.label"
+                class="waypoint-node"
+                :class="`tone-${command.tone}`"
+                :to="command.to"
               >
-                <span class="home-article-index">{{ String(index + 1).padStart(2, "0") }}</span>
-                <time><OceanIcon name="time" :size="16" />{{ formatArticleDate(article) }}</time>
-                <div><strong>{{ article.title }}</strong><small>{{ article.category }}</small></div>
-                <span class="home-article-likes">{{ article.likes }} 喜欢</span>
+                <span class="waypoint-medallion">
+                  <OceanIcon :name="command.icon" :size="30" />
+                </span>
+                <span class="waypoint-copy">
+                  <strong>{{ command.label }}</strong>
+                  <small>{{ command.caption }}</small>
+                </span>
               </RouterLink>
-              <p v-if="!secondaryArticles.length" class="compact-empty">更多文章正在靠岸。</p>
-            </section>
+            </div>
+          </nav>
 
-            <aside class="home-index-panel home-reveal" aria-label="文章索引">
-              <div class="home-section-heading"><div><p class="panel-kicker">航线索引</p><h3>分类与标签</h3></div><RouterLink :to="{ path: '/articles', query: { view: 'categories' } }">全部分类</RouterLink></div>
-              <div v-if="articleCategories.length" class="home-category-lines">
-                <RouterLink v-for="category in articleCategories" :key="category.name" :to="{ path: '/articles', query: { view: 'categories', category: category.name } }">
-                  <span>{{ category.name }}</span><b>{{ category.count }}</b>
+          <!-- 第三乐章：最近记录账册 + 分类分布与标签 -->
+          <div class="editorial-split">
+            <section class="log-ledger deck-reveal" aria-labelledby="home-reading-title">
+              <div class="section-bar">
+                <h3 id="home-reading-title">最近记录</h3>
+                <RouterLink :to="{ path: '/articles', query: { view: 'archive' } }">
+                  全部文章
+                  <OceanIcon name="next" :size="16" />
                 </RouterLink>
               </div>
-              <p v-else class="compact-empty">分类等待文章写入。</p>
-              <div v-if="articleTags.length" class="home-tag-line">
-                <RouterLink v-for="tag in articleTags.slice(0, 8)" :key="tag.name" :to="{ path: '/articles', query: { view: 'tags', tag: tag.name } }">#{{ tag.name }}</RouterLink>
+
+              <div v-if="secondaryArticles.length" class="ledger-list">
+                <RouterLink
+                  v-for="article in secondaryArticles"
+                  :key="article.id"
+                  class="ledger-row"
+                  :to="{ path: `/articles/${article.slug}` }"
+                >
+                  <time class="ledger-date">{{ formatArticleDate(article) }}</time>
+                  <div class="ledger-main">
+                    <div class="ledger-title-line">
+                      <strong>{{ article.title }}</strong>
+                      <span v-if="article.category" class="ledger-cat">{{ article.category }}</span>
+                    </div>
+                    <p>{{ articleExcerpt(article, 74) }}</p>
+                  </div>
+                  <div class="ledger-stats">
+                    <span>{{ article.views }} 阅</span>
+                    <span>{{ article.likes }} 赞</span>
+                  </div>
+                </RouterLink>
+              </div>
+              <p v-else class="deck-empty">更多文章正在靠岸。</p>
+            </section>
+
+            <aside class="chart-index deck-reveal" aria-label="文章分类与标签索引">
+              <div class="section-bar">
+                <h3>分类与标签</h3>
+                <RouterLink :to="{ path: '/articles', query: { view: 'categories' } }">
+                  全部分类
+                  <OceanIcon name="next" :size="16" />
+                </RouterLink>
+              </div>
+
+              <div v-if="articleCategories.length" class="category-meter-list">
+                <RouterLink
+                  v-for="category in articleCategories"
+                  :key="category.name"
+                  class="category-meter"
+                  :to="{ path: '/articles', query: { view: 'categories', category: category.name } }"
+                >
+                  <div class="category-meter-head">
+                    <span>{{ category.name }}</span>
+                    <b>{{ category.count }}</b>
+                  </div>
+                  <div class="category-meter-rail" aria-hidden="true">
+                    <span
+                      class="category-meter-fill"
+                      :style="{ width: `${Math.max(10, Math.round((category.count / maxCategoryCount) * 100))}%` }"
+                    ></span>
+                  </div>
+                </RouterLink>
+              </div>
+              <p v-else class="deck-empty">分类等待文章写入。</p>
+
+              <div v-if="articleTags.length" class="tag-atlas">
+                <RouterLink
+                  v-for="tag in articleTags"
+                  :key="tag.name"
+                  :to="{ path: '/articles', query: { view: 'tags', tag: tag.name } }"
+                >
+                  #{{ tag.name }}
+                </RouterLink>
               </div>
             </aside>
           </div>
 
-          <div ref="homeDiscoveryRoot" class="home-lower-deck">
-            <div class="home-discovery-layout">
-              <section class="home-signal-panel home-reveal">
-                <div class="home-section-heading"><h3>专题航线</h3><RouterLink to="/series">全部专题</RouterLink></div>
-                <div v-if="featuredSeries.length" class="home-signal-list">
-                  <RouterLink v-for="(series, index) in featuredSeries" :key="series.id" :to="`/series/${series.slug}`">
-                    <span>{{ String(index + 1).padStart(2, "0") }}</span><strong>{{ series.title }}</strong><small>{{ series.description || "进入专题连续阅读" }}</small>
+          <!-- 第四乐章：专题航线 + 短动态电报 + 帆布纸面留言航标 -->
+          <div ref="homeDiscoveryRoot" class="harbor-deck">
+            <div class="harbor-left-stack">
+              <section class="series-showcase deck-reveal" aria-labelledby="home-series-title">
+                <div class="section-bar">
+                  <h3 id="home-series-title">专题航线</h3>
+                  <RouterLink to="/series">
+                    全部专题
+                    <OceanIcon name="next" :size="16" />
                   </RouterLink>
                 </div>
-                <p v-else class="compact-empty">专题航线正在整理中。</p>
-              </section>
-              <section class="home-signal-panel home-reveal">
-                <div class="home-section-heading"><h3>最近动态</h3><RouterLink to="/notes">全部动态</RouterLink></div>
-                <div v-if="latestNotes.length" class="home-signal-list home-note-list">
-                  <RouterLink v-for="note in latestNotes" :key="note.id" :to="`/notes/${note.slug}`">
-                    <span class="signal-light" aria-hidden="true"></span><strong>{{ noteExcerpt(note.content_markdown) }}</strong>
+
+                <div v-if="featuredSeries.length" class="series-list">
+                  <RouterLink
+                    v-for="series in featuredSeries"
+                    :key="series.id"
+                    class="series-row"
+                    :to="`/series/${series.slug}`"
+                  >
+                    <div class="series-thumb">
+                      <img
+                        v-if="series.cover_image_url && !seriesCoverFailed[series.id]"
+                        :src="series.cover_image_url"
+                        :alt="series.title"
+                        loading="lazy"
+                        @error="seriesCoverFailed[series.id] = true"
+                      />
+                      <span v-else class="series-thumb-fallback" aria-hidden="true">
+                        <OceanIcon name="series" :size="28" />
+                      </span>
+                    </div>
+                    <div class="series-copy">
+                      <strong>{{ series.title }}</strong>
+                      <p>{{ series.description || "进入专题连续阅读" }}</p>
+                    </div>
+                    <span class="series-count">{{ series.article_count }} 篇</span>
                   </RouterLink>
                 </div>
-                <p v-else class="compact-empty">最近还没有新的动态信号。</p>
+                <p v-else class="deck-empty">专题航线正在整理中。</p>
               </section>
-              <section class="home-signal-panel home-guestbook-panel home-reveal" :aria-busy="homeGuestbookLoading">
-                <div class="home-section-heading"><h3>留言航标</h3><RouterLink to="/guestbook">进入留言板</RouterLink></div>
-                <p v-if="homeGuestbookLoading" class="compact-empty" role="status">正在读取留言……</p>
-                <template v-else-if="homeGuestbookError">
-                  <p class="compact-empty" role="alert">留言读取失败，请重试。</p>
-                  <button class="home-guestbook-retry" type="button" @click="loadHomeDiscovery(homeSession)">重新读取</button>
-                </template>
-                <ol v-else-if="homeGuestbook.length" class="home-guestbook-list">
-                  <li v-for="message in homeGuestbook" :key="message.id">
-                    <div><strong>{{ message.nickname }}</strong><time :datetime="message.created_at">{{ formatFullDate(message.created_at) }}</time></div>
-                    <p>{{ message.content }}</p>
+
+              <section class="notes-telegram deck-reveal" aria-labelledby="home-notes-title">
+                <div class="section-bar">
+                  <h3 id="home-notes-title">最近动态</h3>
+                  <RouterLink to="/notes">
+                    全部动态
+                    <OceanIcon name="next" :size="16" />
+                  </RouterLink>
+                </div>
+
+                <ol v-if="latestNotes.length" class="notes-timeline">
+                  <li v-for="note in latestNotes" :key="note.id">
+                    <RouterLink :to="`/notes/${note.slug}`">
+                      <span class="note-node" aria-hidden="true"></span>
+                      <div class="note-content">
+                        <time>{{ formatFullDate(note.published_at ?? note.created_at) }}</time>
+                        <p>{{ noteExcerpt(note.content_markdown) }}</p>
+                      </div>
+                    </RouterLink>
                   </li>
                 </ol>
-                <p v-else class="compact-empty">还没有公开留言，审核通过后会显示在这里。</p>
-                <RouterLink class="home-guestbook-action" to="/guestbook"><OceanIcon name="comment" :size="22" />写下留言</RouterLink>
+                <p v-else class="deck-empty">最近还没有新的动态信号。</p>
               </section>
             </div>
 
-            <RouterLink class="home-profile-strip home-reveal" to="/about">
-              <span class="home-profile-avatar">
-                <img :src="ownerAvatarUrl" alt="站长头像" />
-              </span>
-              <span class="home-profile-copy"><span class="home-profile-name">关于 · {{ homeProfile.display_name }}</span><strong>{{ homeProfile.role }}</strong><small>{{ homeProfile.headline }}</small></span>
-              <span class="home-profile-facts"><b>驻泊地 · {{ ownerLocationName }}</b><small>{{ settings.nav_brand }}</small></span>
-              <span class="home-profile-action">查看档案</span>
-            </RouterLink>
+            <section
+              class="guestbook-folio deck-reveal"
+              aria-labelledby="home-guestbook-title"
+              :aria-busy="homeGuestbookLoading"
+            >
+              <div class="section-bar section-bar-ink">
+                <h3 id="home-guestbook-title">留言航标</h3>
+                <RouterLink to="/guestbook">
+                  进入留言板
+                  <OceanIcon name="next" :size="16" />
+                </RouterLink>
+              </div>
+
+              <p v-if="homeGuestbookLoading" class="folio-empty" role="status">正在读取留言……</p>
+              <div v-else-if="homeGuestbookError" class="folio-error">
+                <p role="alert">留言读取失败，请重试。</p>
+                <button
+                  class="folio-retry-btn"
+                  type="button"
+                  @click="loadHomeDiscovery(homeSession)"
+                >
+                  重新读取
+                </button>
+              </div>
+              <ol v-else-if="homeGuestbook.length" class="guestbook-entries">
+                <li v-for="message in homeGuestbook" :key="message.id">
+                  <div class="guestbook-entry-head">
+                    <strong>{{ message.nickname }}</strong>
+                    <time :datetime="message.created_at">{{ formatFullDate(message.created_at) }}</time>
+                  </div>
+                  <p>{{ message.content }}</p>
+                </li>
+              </ol>
+              <p v-else class="folio-empty">还没有公开留言，审核通过后会显示在这里。</p>
+
+              <div class="guestbook-footer">
+                <p class="guestbook-prompt">海风经过这里，留下一句信号给下一位航行者。</p>
+                <RouterLink class="guestbook-cta" to="/guestbook">
+                  <OceanIcon name="comment" :size="22" />
+                  <span>写下你的航海信号</span>
+                </RouterLink>
+              </div>
+            </section>
           </div>
+
+          <!-- 第五乐章：船长档案尾带 -->
+          <RouterLink class="captain-dossier deck-reveal" to="/about">
+            <span class="captain-avatar">
+              <img :src="ownerAvatarUrl" alt="站长头像" />
+            </span>
+
+            <div class="captain-identity">
+              <div class="captain-title-row">
+                <strong>{{ homeProfile.display_name }}</strong>
+                <span>{{ homeProfile.role }}</span>
+              </div>
+              <p>{{ homeProfile.headline }}</p>
+            </div>
+
+            <div class="captain-meta">
+              <div v-if="homeProfileStack.length" class="captain-stack">
+                <span v-for="item in homeProfileStack" :key="item">{{ item }}</span>
+              </div>
+              <small>驻泊地 · {{ ownerLocationName }} · {{ settings.nav_brand }}</small>
+            </div>
+
+            <span class="captain-action">
+              查看档案
+              <OceanIcon name="next" :size="16" />
+            </span>
+          </RouterLink>
         </div>
       </section>
     </main>
@@ -679,8 +959,11 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* =========================
+   首屏 Hero 区域（完整保留）
+   ========================= */
 .page-shell {
-  color: #fef9ef;
+  color: #f6ebd4;
   background:
     linear-gradient(rgba(7, 18, 29, 0.4), rgba(7, 18, 29, 0.86)),
     var(--home-background-image);
@@ -797,155 +1080,1268 @@ onBeforeUnmount(() => {
   animation: arrow-settle 0.8s cubic-bezier(0.22, 1, 0.36, 1) 1.4s both;
 }
 
+/* ===================================================
+   首屏下方重构：夜航日志与罗盘甲板（Captain's Chart Table）
+   =================================================== */
 .content-shell {
-  --home-ink: #fff8e6;
-  --home-muted: rgba(255, 248, 230, 0.66);
-  --home-soft: rgba(255, 248, 230, 0.38);
-  --home-brass: #f7c951;
-  --home-coral: #e66f52;
-  --home-tide: #83d7cb;
-  --home-sage: #c8d9a4;
-  --home-deep: #061722;
-  --home-panel: rgba(5, 21, 31, 0.74);
-  --card-line: rgba(166, 224, 218, 0.2);
-  --card-line-strong: rgba(247, 201, 81, 0.46);
-  --card-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --deck-bg: #061520;
+  --deck-surface: #0a202f;
+  --deck-surface-deep: #071925;
+  --deck-paper: #f3ecda;
+  --deck-paper-warm: #ebe1c8;
+  --deck-ink: #123247;
+  --deck-ink-muted: #4b6570;
+  --deck-canvas-ink: #f6ebd4;
+  --deck-muted: #b4c6c4;
+  --deck-soft: #859ea2;
+  --deck-brass: #f0c162;
+  --deck-brass-dark: #754a08;
+  --deck-coral: #e66f52;
+  --deck-coral-dark: #a92f2a;
+  --deck-tide: #87d2c7;
+  --deck-line: rgba(135, 210, 199, 0.16);
+  --deck-line-brass: rgba(240, 193, 98, 0.26);
+  --deck-paper-line: rgba(18, 50, 71, 0.15);
+  --deck-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
   position: relative;
-  overflow: hidden;
   isolation: isolate;
+  color: var(--deck-canvas-ink);
+  font-family: "Noto Sans SC", sans-serif;
   background:
+    radial-gradient(ellipse 75% 42% at 84% 12%, rgba(240, 193, 98, 0.08), transparent 65%),
+    radial-gradient(ellipse 65% 45% at 12% 58%, rgba(135, 210, 199, 0.06), transparent 62%),
     repeating-linear-gradient(
       90deg,
-      rgba(255, 248, 230, 0.035) 0 1px,
-      transparent 1px 5.5rem
+      rgba(135, 210, 199, 0.025) 0 1px,
+      transparent 1px 6rem
     ),
     repeating-linear-gradient(
       0deg,
-      rgba(131, 215, 203, 0.028) 0 1px,
-      transparent 1px 4.25rem
+      rgba(135, 210, 199, 0.025) 0 1px,
+      transparent 1px 5rem
     ),
-    linear-gradient(152deg, #061722 0%, #092331 42%, #171e26 70%, #31221d 100%);
+    linear-gradient(180deg, rgba(6, 21, 32, 0.94) 0%, #061520 14rem, #071b28 65%, #05121b 100%);
 }
 
-.content-shell::before {
-  content: "";
+.horizon-blend {
   position: absolute;
-  inset: 0;
-  z-index: -2;
+  top: -7.5rem;
+  left: 0;
+  right: 0;
+  height: 7.6rem;
   pointer-events: none;
-  background:
-    linear-gradient(118deg, transparent 0 28%, rgba(247, 201, 81, 0.06) 28.2% 28.5%, transparent 28.7% 100%),
-    linear-gradient(64deg, transparent 0 46%, rgba(131, 215, 203, 0.08) 46.2% 46.45%, transparent 46.7% 100%),
-    repeating-linear-gradient(
-      134deg,
-      transparent 0 4.6rem,
-      rgba(255, 248, 230, 0.026) 4.65rem 4.72rem,
-      transparent 4.78rem 9.4rem
-    );
-  mask-image: linear-gradient(180deg, transparent, #000 7rem, #000 88%, transparent);
+  background: linear-gradient(180deg, transparent 0%, rgba(6, 21, 32, 0.62) 55%, rgba(6, 21, 32, 0.96) 100%);
 }
 
-.content-shell::after {
-  content: "";
-  position: absolute;
-  top: 12rem;
-  right: -10%;
-  z-index: -1;
-  width: 120%;
-  height: 1px;
-  pointer-events: none;
-  background: linear-gradient(90deg, transparent, rgba(247, 201, 81, 0.55), transparent);
-  box-shadow:
-    0 12rem 0 rgba(131, 215, 203, 0.18),
-    0 27rem 0 rgba(230, 111, 82, 0.14),
-    0 44rem 0 rgba(200, 217, 164, 0.16);
-  transform: rotate(-7deg);
-  animation: chart-current-drift 16s ease-in-out infinite alternate;
-}
-
-.content-section {
+.deck-section {
   position: relative;
   z-index: 1;
-  max-width: 1180px;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 6.8rem 1.5rem;
+  padding: clamp(2.8rem, 5vw, 4.4rem) clamp(1rem, 3vw, 2rem) clamp(4rem, 7vw, 6rem);
 }
 
-.section-heading {
-  max-width: 42rem;
+.deck-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  margin-bottom: 1.85rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--deck-line-brass);
 }
 
-.section-heading h2 {
+.deck-header h2 {
   margin: 0;
   font-family: var(--display-font);
-  font-size: 2.75rem;
-  line-height: 1.16;
+  font-size: clamp(2rem, 3.6vw, 2.85rem);
+  font-weight: 400;
+  line-height: 1.08;
+  color: var(--deck-canvas-ink);
 }
 
-.section-heading p:last-child {
-  margin: 1rem 0 0;
-  color: rgba(255, 249, 239, 0.72);
-  line-height: 1.85;
+.deck-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0;
+  color: var(--deck-muted);
+  font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+  font-size: 0.78rem;
+  font-weight: 600;
 }
 
-
-.panel-kicker {
-  margin: 0 0 0.75rem;
-  color: var(--home-brass);
-  font-family: "Noto Sans SC", sans-serif;
-  font-size: 0.72rem;
-  font-weight: 800;
-  letter-spacing: 0.18em;
+.deck-telemetry i {
+  display: inline-block;
+  width: 0.28rem;
+  height: 0.28rem;
+  border-radius: 50%;
+  background: var(--deck-brass);
 }
 
-.panel-kicker {
-  margin-bottom: 0.85rem;
-  color: var(--home-tide);
+.deck-flow {
+  display: grid;
+  gap: clamp(1.6rem, 3vw, 2.4rem);
 }
 
-.visitor-panel {
-  min-height: 19rem;
+/* 渐进显现（默认可见，仅在 JS 标记后启用入场） */
+.deck-reveal {
+  opacity: 1;
+  transform: none;
+}
+
+.deck-motion-ready .deck-reveal:not(.is-visible) {
+  opacity: 0;
+  transform: translate3d(0, 1.15rem, 0);
+}
+
+.deck-motion-ready .deck-reveal.is-visible {
+  transition:
+    opacity 540ms var(--deck-ease) var(--reveal-delay, 0ms),
+    transform 620ms var(--deck-ease) var(--reveal-delay, 0ms);
+}
+
+/* =========================
+   第一乐章：头版日志 + 3D 罗盘
+   ========================= */
+.deck-lead-band {
+  display: grid;
+  grid-template-columns: minmax(0, 1.42fr) minmax(20rem, 0.82fr);
+  gap: 1.4rem;
+  align-items: stretch;
+}
+
+.featured-folio {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.4rem;
+  min-width: 0;
+  padding: clamp(1.5rem, 3vw, 2.4rem);
+  border: 1px solid rgba(18, 50, 71, 0.16);
+  border-radius: 6px;
+  color: var(--deck-ink);
+  text-decoration: none;
   background:
-    linear-gradient(150deg, rgba(131, 215, 203, 0.16), transparent 55%),
-    rgba(7, 26, 36, 0.78);
+    radial-gradient(circle at 92% 10%, rgba(240, 193, 98, 0.24), transparent 46%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(18, 50, 71, 0.025) 0 1px,
+      transparent 1px 2.1rem
+    ),
+    linear-gradient(155deg, #f7f1e1 0%, var(--deck-paper) 58%, var(--deck-paper-warm) 100%);
+  box-shadow:
+    0 1.6rem 3.4rem rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  transition:
+    transform 260ms var(--deck-ease),
+    box-shadow 260ms ease;
+  will-change: transform;
+}
+
+.featured-folio:focus-visible {
+  outline: 3px solid var(--deck-coral-dark);
+  outline-offset: 4px;
+}
+
+.folio-top-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--deck-paper-line);
+}
+
+.folio-badges {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.folio-stamp {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.6rem;
+  border-radius: 4px;
+  background: var(--deck-ink);
+  color: var(--deck-paper);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.folio-category {
+  padding: 0.18rem 0.55rem;
+  border: 1px solid rgba(117, 74, 8, 0.32);
+  border-radius: 4px;
+  color: var(--deck-brass-dark);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.folio-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--deck-ink-muted);
+  font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.folio-body {
+  display: grid;
+  gap: 1.4rem;
+  align-items: center;
+  flex: 1;
+}
+
+.folio-body.has-cover {
+  grid-template-columns: minmax(0, 1.15fr) minmax(13rem, 0.85fr);
+}
+
+.folio-copy {
+  display: grid;
+  gap: 0.9rem;
+  align-content: start;
+  min-width: 0;
+}
+
+.folio-copy h3 {
+  margin: 0;
+  color: var(--deck-ink);
+  font-family: var(--display-font);
+  font-size: clamp(2rem, 3.6vw, 3.15rem);
+  font-weight: 400;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+.folio-excerpt {
+  margin: 0;
+  color: var(--deck-ink-muted);
+  font-size: 0.98rem;
+  line-height: 1.8;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.folio-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.folio-tags span {
+  padding: 0.16rem 0.5rem;
+  border-radius: 4px;
+  background: rgba(18, 50, 71, 0.08);
+  color: var(--deck-ink);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.folio-cover {
+  margin: 0;
+  position: relative;
+  overflow: hidden;
+  border-radius: 5px;
+  border: 1px solid rgba(18, 50, 71, 0.2);
+  aspect-ratio: 16 / 10;
+  background: #102b3c;
+  box-shadow: 0 0.85rem 1.8rem rgba(18, 50, 71, 0.18);
+}
+
+.folio-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 420ms var(--deck-ease);
+}
+
+.featured-folio:hover .folio-cover img {
+  transform: scale(1.04);
+}
+
+.folio-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--deck-paper-line);
+}
+
+.folio-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: var(--deck-ink-muted);
+  font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.folio-metrics i {
+  width: 1.6rem;
+  height: 1px;
+  background: var(--deck-coral-dark);
+}
+
+.folio-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.48rem 0.95rem;
+  border-radius: 4px;
+  background: var(--deck-ink);
+  color: var(--deck-paper);
+  font-size: 0.84rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background-color 180ms ease, transform 200ms var(--deck-ease);
+}
+
+.featured-folio:hover .folio-cta {
+  background: var(--deck-coral-dark);
+  transform: translateX(0.18rem);
+}
+
+/* 右侧 3D 罗盘航行仪面板 */
+.voyage-instrument {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+  padding: 1.15rem;
+  border: 1px solid var(--deck-line-brass);
+  border-radius: 6px;
+  background:
+    linear-gradient(165deg, rgba(14, 41, 56, 0.94), rgba(6, 21, 32, 0.98));
+  box-shadow: 0 1.5rem 3.2rem rgba(0, 0, 0, 0.32);
+}
+
+.instrument-clock-block {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.instrument-status-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
 }
 
 .signal-light {
   display: inline-block;
-  width: 0.45rem;
-  aspect-ratio: 1;
+  width: 0.48rem;
+  height: 0.48rem;
   border-radius: 50%;
-  background: var(--home-brass);
-  box-shadow: 0 0 0 0.35rem rgba(247, 201, 81, 0.13);
+  background: var(--deck-brass);
+  box-shadow: 0 0 0 0.28rem rgba(240, 193, 98, 0.14);
   animation: signal-pulse 2.7s ease-in-out infinite;
 }
 
-.visitor-panel h3 {
+.instrument-status-text {
+  color: var(--deck-muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.instrument-time-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.4rem 0.8rem;
+}
+
+.ship-clock {
+  color: var(--deck-canvas-ink);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: clamp(1.55rem, 2.4vw, 2rem);
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.ship-date {
+  color: var(--deck-soft);
+  font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+  font-size: 0.74rem;
+}
+
+.instrument-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid var(--deck-line);
+  border-bottom: 1px solid var(--deck-line);
+  padding: 0.8rem 0;
+}
+
+.instrument-stats > div {
+  display: grid;
+  gap: 0.18rem;
+  padding: 0 0.6rem;
+  border-left: 1px solid var(--deck-line);
+}
+
+.instrument-stats > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.instrument-stats b {
+  color: var(--deck-brass);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 1.08rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.instrument-stats span {
+  color: var(--deck-soft);
+  font-size: 0.74rem;
+}
+
+.instrument-visitor {
+  display: grid;
+  gap: 0.2rem;
+  margin-top: auto;
+}
+
+.visitor-port {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--deck-tide);
+  font-size: 0.8rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.instrument-visitor small {
+  color: var(--deck-soft);
+  font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+  font-size: 0.72rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* =========================
+   第二乐章：航线导览带
+   ========================= */
+.waypoint-rail {
+  display: grid;
+  grid-template-columns: minmax(11rem, 0.55fr) minmax(0, 2fr);
+  gap: 1.25rem;
+  align-items: center;
+  padding: 1.15rem 1.4rem;
+  border-top: 1px solid var(--deck-line-brass);
+  border-bottom: 1px solid var(--deck-line);
+  background: rgba(10, 32, 47, 0.55);
+  border-radius: 6px;
+}
+
+.waypoint-intro h3 {
+  margin: 0;
+  font-family: var(--display-font);
+  font-size: 1.4rem;
+  font-weight: 400;
+  color: var(--deck-canvas-ink);
+}
+
+.waypoint-intro p {
+  margin: 0.25rem 0 0;
+  color: var(--deck-soft);
+  font-size: 0.78rem;
+}
+
+.waypoint-track {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: 0.85rem;
+}
+
+.waypoint-track::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 2rem;
+  right: 2rem;
+  height: 1px;
+  border-top: 1px dashed rgba(240, 193, 98, 0.26);
+  pointer-events: none;
+}
+
+.waypoint-node {
   position: relative;
   z-index: 1;
-  margin: 1.25rem 0 0;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.72rem 0.9rem;
+  border: 1px solid var(--deck-line);
+  border-radius: 6px;
+  background: var(--deck-surface-deep);
+  color: var(--deck-canvas-ink);
+  text-decoration: none;
+  transition:
+    transform 220ms var(--deck-ease),
+    border-color 200ms ease,
+    background-color 200ms ease;
+}
+
+.waypoint-medallion {
+  display: grid;
+  place-items: center;
+  width: 2.8rem;
+  height: 2.8rem;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 1px solid rgba(240, 193, 98, 0.34);
+  background: radial-gradient(circle at 35% 30%, rgba(240, 193, 98, 0.14), rgba(6, 21, 32, 0.9));
+}
+
+.waypoint-node.tone-coral .waypoint-medallion {
+  border-color: rgba(230, 111, 82, 0.42);
+}
+
+.waypoint-node.tone-tide .waypoint-medallion {
+  border-color: rgba(135, 210, 199, 0.42);
+}
+
+.waypoint-copy {
+  display: grid;
+  gap: 0.16rem;
+  min-width: 0;
+}
+
+.waypoint-copy strong {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--deck-canvas-ink);
+}
+
+.waypoint-copy small {
+  color: var(--deck-muted);
+  font-size: 0.74rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* =========================
+   第三乐章：编辑式账册 + 分类分布
+   ========================= */
+.editorial-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.52fr) minmax(18rem, 0.74fr);
+  gap: 2.2rem;
+  align-items: start;
+}
+
+.section-bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--deck-line-brass);
+}
+
+.section-bar h3 {
+  margin: 0;
   font-family: var(--display-font);
   font-size: 1.55rem;
+  font-weight: 400;
+  color: var(--deck-canvas-ink);
 }
 
-.compact-empty {
+.section-bar > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--deck-brass);
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: color 180ms ease, transform 180ms var(--deck-ease);
+}
+
+.section-bar-ink {
+  border-bottom-color: var(--deck-paper-line);
+}
+
+.section-bar-ink h3 {
+  color: var(--deck-ink);
+}
+
+.section-bar-ink > a {
+  color: var(--deck-brass-dark);
+}
+
+.ledger-list {
+  display: grid;
+}
+
+.ledger-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 3.8rem minmax(0, 1fr) auto;
+  gap: 1rem;
+  align-items: center;
+  padding: 1.05rem 0.6rem;
+  border-bottom: 1px solid var(--deck-line);
+  color: var(--deck-canvas-ink);
+  text-decoration: none;
+  transition:
+    background-color 180ms ease,
+    transform 220ms var(--deck-ease);
+}
+
+.ledger-date {
+  color: var(--deck-brass);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.8rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ledger-main {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.ledger-title-line {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.ledger-title-line strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 1.04rem;
+  font-weight: 700;
+  color: var(--deck-canvas-ink);
+}
+
+.ledger-cat {
+  flex: 0 0 auto;
+  padding: 0.1rem 0.45rem;
+  border-radius: 4px;
+  border: 1px solid rgba(135, 210, 199, 0.26);
+  color: var(--deck-tide);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.ledger-main p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--deck-muted);
+  font-size: 0.84rem;
+}
+
+.ledger-stats {
+  display: grid;
+  justify-items: end;
+  gap: 0.18rem;
+  color: var(--deck-soft);
+  font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 分类比例尺与标签图谱 */
+.chart-index {
+  display: grid;
+  gap: 1.25rem;
+  padding: 1.35rem;
+  border: 1px solid var(--deck-line);
+  border-radius: 6px;
+  background: rgba(10, 32, 47, 0.72);
+}
+
+.category-meter-list {
+  display: grid;
+  gap: 0.8rem;
+}
+
+.category-meter {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--deck-canvas-ink);
+  text-decoration: none;
+}
+
+.category-meter-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  font-size: 0.86rem;
+}
+
+.category-meter-head span {
+  color: var(--deck-muted);
+  transition: color 180ms ease;
+}
+
+.category-meter-head b {
+  color: var(--deck-brass);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.category-meter-rail {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(135, 210, 199, 0.14);
+  overflow: hidden;
+}
+
+.category-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--deck-tide), var(--deck-brass));
+  transition: transform 260ms var(--deck-ease);
+  transform-origin: left center;
+}
+
+.tag-atlas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--deck-line);
+}
+
+.tag-atlas a {
+  padding: 0.28rem 0.6rem;
+  border: 1px solid rgba(135, 210, 199, 0.24);
+  border-radius: 4px;
+  background: rgba(135, 210, 199, 0.06);
+  color: var(--deck-tide);
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease;
+}
+
+/* =========================
+   第四乐章：专题 + 动态 + 纸面留言航标
+   ========================= */
+.harbor-deck {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(19rem, 0.88fr);
+  gap: 1.5rem;
+  align-items: stretch;
+}
+
+.harbor-left-stack {
+  display: grid;
+  gap: 1.5rem;
+  align-content: start;
+}
+
+.series-showcase,
+.notes-telegram {
+  padding: 1.35rem 1.45rem;
+  border: 1px solid var(--deck-line);
+  border-radius: 6px;
+  background: rgba(10, 32, 47, 0.72);
+}
+
+.series-list {
+  display: grid;
+  gap: 0.8rem;
+  margin-top: 1rem;
+}
+
+.series-row {
+  display: grid;
+  grid-template-columns: 4.8rem minmax(0, 1fr) auto;
+  gap: 0.95rem;
+  align-items: center;
+  padding: 0.65rem;
+  border: 1px solid rgba(135, 210, 199, 0.12);
+  border-radius: 5px;
+  background: rgba(6, 21, 32, 0.56);
+  color: var(--deck-canvas-ink);
+  text-decoration: none;
+  transition: border-color 180ms ease, transform 200ms var(--deck-ease), background-color 180ms ease;
+}
+
+.series-thumb {
+  width: 4.8rem;
+  height: 3.3rem;
+  overflow: hidden;
+  border-radius: 4px;
+  border: 1px solid var(--deck-line-brass);
+  background:
+    repeating-linear-gradient(45deg, rgba(240, 193, 98, 0.08) 0 4px, transparent 4px 10px),
+    #0a2232;
+  display: grid;
+  place-items: center;
+}
+
+.series-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.series-copy {
+  display: grid;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.series-copy strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.96rem;
+  color: var(--deck-canvas-ink);
+}
+
+.series-copy p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--deck-muted);
+  font-size: 0.8rem;
+}
+
+.series-count {
+  padding: 0.18rem 0.52rem;
+  border-radius: 4px;
+  background: rgba(240, 193, 98, 0.14);
+  color: var(--deck-brass);
+  font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* 动态电报时间线 */
+.notes-timeline {
+  position: relative;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.2rem;
+}
+
+.notes-timeline::before {
+  content: "";
+  position: absolute;
+  top: 0.8rem;
+  bottom: 0.8rem;
+  left: 0.34rem;
+  width: 1px;
+  background: rgba(240, 193, 98, 0.28);
+}
+
+.notes-timeline a {
+  display: grid;
+  grid-template-columns: 0.75rem minmax(0, 1fr);
+  gap: 0.85rem;
+  align-items: start;
+  padding: 0.65rem 0.5rem 0.65rem 0;
+  border-radius: 4px;
+  color: var(--deck-canvas-ink);
+  text-decoration: none;
+  transition: background-color 180ms ease, transform 200ms var(--deck-ease);
+}
+
+.note-node {
   position: relative;
   z-index: 1;
-  margin: 1rem 0 0;
-  color: var(--home-muted);
-  font-family: "Noto Sans SC", sans-serif;
+  margin-top: 0.32rem;
+  width: 0.68rem;
+  height: 0.68rem;
+  border-radius: 50%;
+  border: 2px solid var(--deck-brass);
+  background: var(--deck-bg);
+}
+
+.note-content {
+  display: grid;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.note-content time {
+  color: var(--deck-soft);
+  font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+  font-size: 0.72rem;
+}
+
+.note-content p {
+  margin: 0;
+  color: var(--deck-canvas-ink);
+  font-size: 0.88rem;
+  line-height: 1.65;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* 帆布纸面留言航标（与头版日志对角呼应） */
+.guestbook-folio {
+  display: flex;
+  flex-direction: column;
+  padding: 1.45rem 1.55rem;
+  border: 1px solid rgba(18, 50, 71, 0.18);
+  border-radius: 6px;
+  color: var(--deck-ink);
+  background:
+    radial-gradient(circle at 10% 94%, rgba(230, 111, 82, 0.14), transparent 46%),
+    linear-gradient(160deg, #f6efe0 0%, var(--deck-paper) 65%, var(--deck-paper-warm) 100%);
+  box-shadow: 0 1.4rem 3rem rgba(0, 0, 0, 0.28);
+}
+
+.guestbook-folio a:focus-visible,
+.guestbook-folio button:focus-visible {
+  outline: 3px solid var(--deck-coral-dark);
+  outline-offset: 3px;
+}
+
+.guestbook-entries {
+  margin: 0.75rem 0 1.25rem;
+  padding: 0;
+  list-style: none;
+  flex: 1;
+}
+
+.guestbook-entries li {
+  padding: 0.82rem 0;
+  border-bottom: 1px solid var(--deck-paper-line);
+}
+
+.guestbook-entries li:last-child {
+  border-bottom: 0;
+}
+
+.guestbook-entry-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.guestbook-entry-head strong {
+  color: var(--deck-ink);
+  font-size: 0.88rem;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.guestbook-entry-head time {
+  flex-shrink: 0;
+  color: var(--deck-ink-muted);
+  font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+  font-size: 0.72rem;
+}
+
+.guestbook-entries p {
+  margin: 0.35rem 0 0;
+  color: var(--deck-ink-muted);
+  font-size: 0.86rem;
+  line-height: 1.7;
+  white-space: pre-line;
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.folio-empty,
+.folio-error p {
+  margin: 1rem 0;
+  color: var(--deck-ink-muted);
+  font-size: 0.86rem;
+  line-height: 1.7;
+}
+
+.folio-retry-btn {
+  margin-bottom: 1rem;
+  padding: 0.42rem 0.85rem;
+  border: 1px solid var(--deck-ink);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--deck-ink);
+  font: inherit;
   font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
 }
 
-@keyframes chart-current-drift {
-  from {
-    transform: rotate(-7deg) translateX(-2rem);
+.guestbook-footer {
+  margin-top: auto;
+  display: grid;
+  gap: 0.85rem;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--deck-paper-line);
+}
+
+.guestbook-prompt {
+  margin: 0;
+  color: var(--deck-ink-muted);
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+
+.guestbook-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  padding: 0.72rem 1.1rem;
+  border-radius: 4px;
+  background: var(--deck-ink);
+  color: var(--deck-paper);
+  font-size: 0.88rem;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background-color 180ms ease, transform 200ms var(--deck-ease);
+}
+
+/* =========================
+   第五乐章：船长档案尾带
+   ========================= */
+.captain-dossier {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1.2fr) minmax(0, 1fr) auto;
+  gap: 1.25rem;
+  align-items: center;
+  padding: 1.35rem 1.6rem;
+  border: 1px solid var(--deck-line-brass);
+  border-radius: 6px;
+  background:
+    radial-gradient(circle at 6% 50%, rgba(240, 193, 98, 0.12), transparent 36%),
+    rgba(10, 32, 47, 0.82);
+  color: var(--deck-canvas-ink);
+  text-decoration: none;
+  transition: border-color 200ms ease, transform 220ms var(--deck-ease), box-shadow 220ms ease;
+}
+
+.captain-avatar {
+  display: grid;
+  place-items: center;
+  width: 3.6rem;
+  height: 3.6rem;
+  padding: 0.18rem;
+  border: 1px solid rgba(240, 193, 98, 0.65);
+  border-radius: 50%;
+  background: rgba(6, 21, 32, 0.9);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.captain-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.captain-identity {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.captain-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.55rem;
+}
+
+.captain-title-row strong {
+  font-family: var(--display-font);
+  font-size: 1.35rem;
+  font-weight: 400;
+  color: var(--deck-canvas-ink);
+}
+
+.captain-title-row span {
+  color: var(--deck-brass);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.captain-identity p {
+  margin: 0;
+  color: var(--deck-muted);
+  font-size: 0.86rem;
+  line-height: 1.6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.captain-meta {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.captain-stack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.captain-stack span {
+  padding: 0.16rem 0.48rem;
+  border-radius: 4px;
+  border: 1px solid var(--deck-line);
+  background: rgba(6, 21, 32, 0.65);
+  color: var(--deck-tide);
+  font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.captain-meta small {
+  color: var(--deck-soft);
+  font-size: 0.76rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.captain-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.52rem 0.95rem;
+  border: 1px solid var(--deck-line-brass);
+  border-radius: 4px;
+  color: var(--deck-brass);
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background-color 180ms ease, color 180ms ease, transform 200ms var(--deck-ease);
+}
+
+.deck-empty {
+  margin: 1rem 0 0;
+  color: var(--deck-soft);
+  font-size: 0.84rem;
+}
+
+/* =========================
+   精细指针悬停反馈
+   ========================= */
+@media (hover: hover) and (pointer: fine) {
+  .waypoint-node:hover,
+  .waypoint-node:focus-visible {
+    border-color: var(--deck-line-brass);
+    background: rgba(14, 41, 56, 0.94);
+    transform: translateY(-0.18rem);
   }
-  to {
-    transform: rotate(-5deg) translateX(2rem);
+
+  .section-bar > a:hover,
+  .section-bar > a:focus-visible {
+    transform: translateX(0.16rem);
+  }
+
+  .ledger-row:hover,
+  .ledger-row:focus-visible {
+    background: rgba(135, 210, 199, 0.06);
+    transform: translateX(0.28rem);
+  }
+
+  .category-meter:hover .category-meter-head span,
+  .category-meter:focus-visible .category-meter-head span {
+    color: var(--deck-canvas-ink);
+  }
+
+  .category-meter:hover .category-meter-fill {
+    transform: scaleX(1.03);
+  }
+
+  .tag-atlas a:hover,
+  .tag-atlas a:focus-visible {
+    border-color: rgba(240, 193, 98, 0.55);
+    background: rgba(240, 193, 98, 0.12);
+    color: var(--deck-brass);
+  }
+
+  .series-row:hover,
+  .series-row:focus-visible {
+    border-color: var(--deck-line-brass);
+    background: rgba(14, 41, 56, 0.85);
+    transform: translateX(0.22rem);
+  }
+
+  .notes-timeline a:hover,
+  .notes-timeline a:focus-visible {
+    background: rgba(135, 210, 199, 0.06);
+    transform: translateX(0.22rem);
+  }
+
+  .guestbook-cta:hover,
+  .guestbook-cta:focus-visible {
+    background: var(--deck-coral-dark);
+    transform: translateY(-0.12rem);
+  }
+
+  .captain-dossier:hover,
+  .captain-dossier:focus-visible {
+    border-color: rgba(240, 193, 98, 0.56);
+    box-shadow: 0 1.3rem 2.8rem rgba(0, 0, 0, 0.3);
+    transform: translateY(-0.16rem);
+  }
+
+  .captain-dossier:hover .captain-action,
+  .captain-dossier:focus-visible .captain-action {
+    background: var(--deck-brass);
+    color: #061520;
   }
 }
 
+/* =========================
+   动画关键帧
+   ========================= */
 @keyframes hero-rise {
   from {
     opacity: 0;
@@ -970,11 +2366,11 @@ onBeforeUnmount(() => {
   0%,
   100% {
     opacity: 0.65;
-    box-shadow: 0 0 0 0.2rem rgba(255, 211, 111, 0.08);
+    box-shadow: 0 0 0 0.2rem rgba(240, 193, 98, 0.1);
   }
   50% {
     opacity: 1;
-    box-shadow: 0 0 0 0.45rem rgba(255, 211, 111, 0.18);
+    box-shadow: 0 0 0 0.42rem rgba(240, 193, 98, 0.22);
   }
 }
 
@@ -989,6 +2385,31 @@ onBeforeUnmount(() => {
   }
 }
 
+/* =========================
+   响应式断点
+   ========================= */
+@media (max-width: 1080px) {
+  .deck-lead-band,
+  .editorial-split,
+  .harbor-deck {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .waypoint-rail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .captain-dossier {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .captain-meta {
+    grid-column: 1 / -1;
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--deck-line);
+  }
+}
+
 @media (max-width: 980px) {
   .hero-subtitle {
     font-size: 1.1rem;
@@ -997,23 +2418,66 @@ onBeforeUnmount(() => {
   .quote-line {
     font-size: 1.25rem;
   }
-
-  .section-heading h2 {
-    font-size: 2rem;
-  }
-
 }
 
-@media (max-width: 640px) {
-  .content-section {
-    padding: 4.8rem 1rem;
+@media (max-width: 760px) {
+  .folio-body.has-cover {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .waypoint-track::before {
+    display: none;
+  }
+
+  .ledger-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.35rem 0.75rem;
+    padding: 0.95rem 0.25rem;
+  }
+
+  .ledger-date {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .ledger-stats {
+    grid-column: 2;
+    grid-row: 1;
+    display: flex;
+    gap: 0.6rem;
+  }
+
+  .ledger-main {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .series-row {
+    grid-template-columns: 4rem minmax(0, 1fr);
+  }
+
+  .series-count {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .captain-dossier {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .captain-identity p {
+    white-space: normal;
+  }
+
+  .captain-action {
+    grid-column: 1 / -1;
+    justify-content: center;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .hero-copy > *,
   .scroll-arrow,
-  .content-shell::after,
   .signal-light {
     animation: none;
   }
@@ -1022,1449 +2486,22 @@ onBeforeUnmount(() => {
     opacity: 1;
   }
 
-
-  .scroll-indicator {
+  .scroll-indicator,
+  .deck-motion-ready .deck-reveal.is-visible,
+  .featured-folio,
+  .folio-cover img,
+  .folio-cta,
+  .waypoint-node,
+  .section-bar > a,
+  .ledger-row,
+  .category-meter-fill,
+  .tag-atlas a,
+  .series-row,
+  .notes-timeline a,
+  .guestbook-cta,
+  .captain-dossier,
+  .captain-action {
     transition: none;
   }
 }
-
-.content-shell {
-  --home-ink: #fff8e6;
-  --home-muted: rgba(255, 248, 230, 0.66);
-  --home-soft: rgba(255, 248, 230, 0.38);
-  --home-brass: #f7c951;
-  --home-coral: #e66f52;
-  --home-tide: #83d7cb;
-  --home-sage: #c8d9a4;
-  --home-deep: #061722;
-  --home-panel: rgba(7, 26, 36, 0.76);
-  position: relative;
-  overflow: hidden;
-  isolation: isolate;
-  background: transparent;
-}
-
-.content-shell::before {
-  content: none;
-}
-
-.content-shell::after {
-  content: none;
-}
-
-.content-section {
-  position: relative;
-  z-index: 1;
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 4rem 1.25rem 5.4rem;
-}
-
-.cards-section {
-  min-height: auto;
-}
-
-.compact-board-heading {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0.5rem 1rem;
-  align-items: end;
-  margin-bottom: 1.35rem;
-  text-align: left;
-}
-
-.compact-board-heading h2 {
-  margin: 0;
-  font-family: var(--display-font);
-  font-size: clamp(1.9rem, 3vw, 2.55rem);
-  font-weight: 900;
-  line-height: 1.08;
-  text-shadow: 0 0.6rem 2rem rgba(0, 0, 0, 0.3);
-}
-
-.compact-board-heading span {
-  max-width: 31rem;
-  color: var(--home-muted);
-  font-family: "Noto Sans SC", sans-serif;
-  font-size: 0.82rem;
-  line-height: 1.7;
-}
-
-.span-6 {
-  grid-column: span 6;
-}
-
-.card-kicker {
-  margin: 0 0 0.58rem;
-  color: var(--card-accent);
-  font-family: "Noto Sans SC", sans-serif;
-  font-size: 0.67rem;
-  font-weight: 900;
-  letter-spacing: 0.13em;
-  line-height: 1.25;
-  text-transform: uppercase;
-  text-shadow: 0 0 0.9rem rgba(var(--card-glow), 0.24);
-}
-
-.intro-card {
-  --card-glow: 230, 111, 82;
-  --card-accent: var(--home-brass);
-  min-height: 9rem;
-  padding: 1.08rem 1.15rem;
-  border-color: rgba(230, 151, 112, 0.3);
-  background:
-    linear-gradient(145deg, rgba(230, 111, 82, 0.16), transparent 58%),
-    linear-gradient(165deg, rgba(247, 201, 81, 0.06), transparent 62%),
-    rgba(5, 21, 31, 0.79);
-}
-
-.intro-card h3 {
-  max-width: 24rem;
-  font-size: 1.34rem;
-}
-
-.intro-card > p:last-child {
-  max-width: 35rem;
-}
-
-.time-digits {
-  display: inline-flex;
-  align-items: baseline;
-  color: var(--home-ink);
-  font-family: var(--display-font);
-  font-size: clamp(1.25rem, 2.4vw, 1.78rem);
-  line-height: 1;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  text-shadow:
-    0 0 0.7rem rgba(247, 201, 81, 0.16),
-    0 0.2rem 0.6rem rgba(0, 0, 0, 0.24);
-}
-
-.time-digits span {
-  display: inline-block;
-  animation: time-digit-float 3.6s ease-in-out infinite;
-  animation-delay: calc(var(--digit-index) * 45ms);
-}
-
-.tone-tide {
-  --card-glow: 131, 215, 203;
-  --card-accent: var(--home-tide);
-}
-
-.tone-coral {
-  --card-glow: 230, 111, 82;
-  --card-accent: var(--home-coral);
-}
-
-.tone-brass {
-  --card-glow: 247, 201, 81;
-  --card-accent: var(--home-brass);
-}
-
-.tone-sage {
-  --card-glow: 200, 217, 164;
-  --card-accent: var(--home-sage);
-}
-
-.signal-light {
-  display: inline-block;
-  width: 0.44rem;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: var(--home-brass);
-  box-shadow: 0 0 0 0.25rem rgba(247, 201, 81, 0.1);
-  animation: signal-pulse 2.7s ease-in-out infinite;
-}
-
-.home-profile-avatar {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 3rem;
-  aspect-ratio: 1;
-  box-sizing: border-box;
-  overflow: hidden;
-  padding: 0.16rem;
-  border: 1px solid rgba(247, 201, 81, 0.55);
-  border-radius: 50%;
-  color: var(--home-brass);
-  background:
-    linear-gradient(90deg, transparent 49%, rgba(247, 201, 81, 0.26) 49% 51%, transparent 51%),
-    linear-gradient(0deg, transparent 49%, rgba(131, 215, 203, 0.2) 49% 51%, transparent 51%),
-    rgba(255, 248, 230, 0.06);
-  font-family: var(--display-font);
-  font-size: 1.2rem;
-  line-height: 1;
-}
-
-.home-profile-avatar img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: 50%;
-  object-fit: cover;
-}
-
-.project-list {
-  display: grid;
-  gap: 0.5rem;
-}
-
-.project-list div {
-  display: grid;
-  grid-template-columns: 1.6rem minmax(0, 1fr) auto;
-  gap: 0.42rem;
-  align-items: center;
-  padding-bottom: 0.42rem;
-  border-bottom: 1px solid rgba(255, 248, 230, 0.1);
-  transition:
-    transform 140ms var(--card-ease),
-    border-color 180ms ease,
-    background-color 180ms ease;
-}
-
-.project-list div:last-child {
-  border-bottom: 0;
-}
-
-.project-list span {
-  color: var(--home-coral);
-  font-family: "Noto Sans SC", sans-serif;
-  font-size: 0.66rem;
-  font-weight: 800;
-}
-
-.project-list strong {
-  overflow: hidden;
-  font-family: var(--display-font);
-  font-size: 0.9rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.project-list small {
-  overflow: hidden;
-  max-width: 5.5rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.site-card {
-  --card-glow: 200, 217, 164;
-  --card-accent: var(--home-sage);
-  gap: 0.55rem;
-  background:
-    linear-gradient(145deg, rgba(200, 217, 164, 0.12), transparent 58%),
-    rgba(5, 21, 31, 0.79);
-}
-
-.site-card > strong {
-  overflow: hidden;
-  color: var(--home-ink);
-  font-family: var(--display-font);
-  font-size: 1.06rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-
-.home-note-list {
-  display: grid;
-  gap: 0.42rem;
-  margin-top: 0.8rem;
-}
-
-.home-note-list > a {
-  display: grid;
-  grid-template-columns: 0.65rem minmax(0, 1fr);
-  gap: 0.55rem;
-  align-items: center;
-  min-height: 2.25rem;
-  padding-bottom: 0.4rem;
-  border-bottom: 1px solid rgba(255, 248, 230, 0.1);
-  color: var(--home-ink);
-  font: 500 0.74rem "Noto Sans SC", sans-serif;
-  text-decoration: none;
-}
-
-.home-note-list i {
-  width: 0.44rem;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: var(--home-coral);
-  box-shadow: 0 0 0 0.22rem rgba(230, 111, 82, 0.1);
-  transition: transform 140ms var(--card-ease), box-shadow 180ms ease;
-}
-
-.home-note-list span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.compact-empty {
-  margin: 0.5rem 0 0;
-  color: var(--home-muted);
-  font-family: "Noto Sans SC", sans-serif;
-  font-size: 0.76rem;
-  line-height: 1.5;
-}
-
-@media (hover: hover) and (pointer: fine) {
-
-  .project-list div:hover {
-    border-color: rgba(131, 215, 203, 0.34);
-    background-color: rgba(131, 215, 203, 0.07);
-    transform: translateY(-0.1rem);
-  }
-
-  .home-note-list > a:hover i,
-  .home-note-list > a:focus-visible i {
-    transform: scale(1.18);
-    box-shadow: 0 0 0 0.4rem rgba(230, 111, 82, 0.1);
-  }
-}
-
-@keyframes time-digit-float {
-  0%,
-  82%,
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-  88% {
-    opacity: 0.84;
-    transform: translateY(-0.08em);
-  }
-  94% {
-    opacity: 1;
-    transform: translateY(0.02em);
-  }
-}
-
-@media (max-width: 1120px) {
-
-  .span-6 {
-    grid-column: span 6;
-  }
-}
-
-@media (max-width: 760px) {
-  .content-section {
-    padding: 3.5rem 1rem 4rem;
-  }
-
-  .compact-board-heading {
-    grid-template-columns: 1fr;
-  }
-
-  .compact-board-heading span {
-    max-width: none;
-  }
-
-
-  .span-6,
-  .intro-card,
-  .skills-card,
-  .project-card,
-  .site-card {
-    grid-column: span 2;
-  }
-
-  .project-list div {
-    grid-template-columns: 1.5rem minmax(0, 1fr);
-  }
-
-  .project-list small {
-    grid-column: 2;
-    max-width: none;
-  }
-}
-
-@media (max-width: 340px) {
-
-
-  .span-6 {
-    grid-column: span 1;
-  }
-
-  .compact-board-heading h2 {
-    font-size: 1.65rem;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .content-shell::after,
-  .time-digits span,
-  .signal-light {
-    animation: none;
-  }
-
-
-  .project-list div {
-    transition: none;
-  }
-
-
-  .home-note-list i {
-    transition: none;
-  }
-}
-
-/* 首页内容区采用编辑式信息流，避免多个独立卡片争夺视觉焦点。 */
-.home-content-flow {
-  --flow-line: rgba(255, 248, 230, 0.16);
-  --flow-soft: rgba(255, 248, 230, 0.58);
-  display: grid;
-  gap: 4.4rem;
-}
-
-.home-reveal {
-  opacity: 1;
-  transform: translate3d(0, 0, 0);
-}
-
-.cards-motion-ready .home-reveal:not(.card-visible) {
-  opacity: 0;
-  transform: translate3d(0, 1.2rem, 0);
-}
-
-.cards-motion-ready .home-reveal.card-visible {
-  animation: home-flow-reveal 580ms var(--card-ease) var(--reveal-delay, 0ms) backwards;
-}
-
-.home-lead-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(19rem, 0.65fr);
-  min-width: 0;
-  border-top: 1px solid var(--flow-line);
-  border-bottom: 1px solid var(--flow-line);
-}
-
-.home-featured-log {
-  position: relative;
-  display: flex;
-  min-width: 0;
-  min-height: 20rem;
-  flex-direction: column;
-  justify-content: flex-end;
-  padding: 2.3rem 2.2rem 2.25rem 0;
-  color: var(--home-ink);
-  text-decoration: none;
-}
-
-.home-featured-log::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 100%;
-  pointer-events: none;
-  background: radial-gradient(ellipse at 16% 54%, rgba(230, 111, 82, 0.14), transparent 58%);
-  opacity: 0.78;
-  transform: translateX(-2%);
-  transition: transform 520ms var(--card-ease), opacity 260ms ease;
-}
-
-.home-featured-log > * {
-  position: relative;
-  z-index: 1;
-}
-
-.home-featured-log h3 {
-  max-width: 40rem;
-  margin: 0.75rem 0 0;
-  font-family: var(--display-font);
-  font-size: clamp(2.5rem, 5vw, 4.75rem);
-  font-weight: 900;
-  line-height: 1.05;
-}
-
-.home-featured-log p {
-  max-width: 38rem;
-  margin: 1rem 0 0;
-  color: var(--home-muted);
-  font-size: 0.86rem;
-  line-height: 1.8;
-}
-
-.home-featured-meta {
-  display: flex;
-  gap: 0.75rem;
-  align-items: center;
-  margin-top: 1.55rem;
-  color: var(--home-soft);
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 0.66rem;
-}
-
-.home-featured-meta i {
-  width: 2rem;
-  height: 1px;
-  background: var(--home-coral);
-}
-
-.home-voyage-status {
-  display: grid;
-  align-content: end;
-  gap: 0.75rem;
-  min-width: 0;
-  padding: 2rem 0 2.25rem 2rem;
-  border-left: 1px solid var(--flow-line);
-}
-
-.home-status-heading {
-  display: flex;
-  gap: 0.55rem;
-  align-items: center;
-}
-
-.home-writing-status {
-  overflow: hidden;
-  color: var(--home-ink);
-  font-family: var(--display-font);
-  font-size: 1.3rem;
-  font-weight: 900;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-clock-line {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.55rem 0.8rem;
-  align-items: baseline;
-}
-
-.home-clock-line > span {
-  color: var(--home-muted);
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 0.64rem;
-}
-
-.home-panel-heading time,
-.home-article-row time,
-.home-visitor-line > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.home-status-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.65rem;
-  padding-top: 0.85rem;
-  border-top: 1px solid var(--flow-line);
-}
-
-.home-status-grid span,
-.home-visitor-line {
-  min-width: 0;
-  color: var(--home-soft);
-  font-size: 0.63rem;
-  line-height: 1.55;
-}
-
-.home-status-grid b {
-  display: block;
-  overflow: hidden;
-  margin-bottom: 0.15rem;
-  color: var(--home-sage);
-  font-family: var(--display-font);
-  font-size: 1rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-visitor-line {
-  display: grid;
-  gap: 0.15rem;
-  padding-top: 0.85rem;
-  border-top: 1px solid var(--flow-line);
-}
-
-.home-visitor-line span {
-  overflow: hidden;
-  color: var(--home-tide);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-visitor-line small {
-  overflow: hidden;
-  color: var(--home-soft);
-  font-size: 0.6rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-reading-layout,
-.home-discovery-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(18rem, 0.55fr);
-  gap: 3.5rem;
-  min-width: 0;
-}
-
-.home-discovery-layout {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 2.5rem;
-}
-
-.home-section-heading {
-  display: flex;
-  gap: 1rem;
-  align-items: baseline;
-  justify-content: space-between;
-  min-width: 0;
-  padding-bottom: 0.9rem;
-  border-bottom: 1px solid var(--flow-line);
-}
-
-.home-section-heading > div {
-  min-width: 0;
-}
-
-.home-section-heading h3 {
-  margin: 0.35rem 0 0;
-  font-family: var(--display-font);
-  font-size: 1.7rem;
-  line-height: 1.2;
-}
-
-.home-section-heading > a {
-  flex: 0 0 auto;
-  color: var(--home-muted);
-  font-size: 0.67rem;
-  text-decoration: none;
-  transition: color 180ms ease, transform 180ms var(--card-ease);
-}
-
-.home-article-row {
-  position: relative;
-  display: grid;
-  grid-template-columns: 2.2rem 6.5rem minmax(0, 1fr) auto;
-  gap: 0.85rem;
-  align-items: center;
-  min-width: 0;
-  min-height: 5.6rem;
-  padding: 0.85rem 0;
-  border-bottom: 1px solid var(--flow-line);
-  color: var(--home-ink);
-  text-decoration: none;
-  transition: transform 200ms var(--card-ease), color 180ms ease, background-color 180ms ease;
-}
-
-.home-article-row::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -0.75rem;
-  width: 2px;
-  background: var(--home-brass);
-  opacity: 0;
-  transform: scaleY(0.35);
-  transition: opacity 180ms ease, transform 220ms var(--card-ease);
-}
-
-.home-article-index,
-.home-article-row time,
-.home-article-likes {
-  color: var(--home-soft);
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 0.61rem;
-}
-
-.home-article-index { color: var(--home-coral); }
-
-.home-article-row > div {
-  display: grid;
-  gap: 0.3rem;
-  min-width: 0;
-}
-
-.home-article-row strong,
-.home-article-row small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-article-row strong {
-  font-family: var(--display-font);
-  font-size: 1.06rem;
-}
-
-.home-article-row small { color: var(--home-muted); font-size: 0.66rem; }
-
-.home-index-panel {
-  min-width: 0;
-  padding-left: 2rem;
-  border-left: 1px solid var(--flow-line);
-}
-
-.home-category-lines {
-  display: grid;
-  margin-top: 0.45rem;
-}
-
-.home-category-lines a {
-  display: flex;
-  gap: 1rem;
-  justify-content: space-between;
-  min-width: 0;
-  padding: 0.7rem 0;
-  border-bottom: 1px solid rgba(255, 248, 230, 0.1);
-  color: var(--home-muted);
-  font-size: 0.75rem;
-  text-decoration: none;
-  transition: color 180ms ease, transform 180ms var(--card-ease);
-}
-
-.home-category-lines a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-category-lines b { color: var(--home-brass); font-family: "IBM Plex Mono", monospace; font-size: 0.65rem; }
-
-.home-tag-line {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem 0.7rem;
-  margin-top: 1.25rem;
-}
-
-.home-tag-line a {
-  color: var(--home-tide);
-  font-size: 0.68rem;
-  text-decoration: none;
-  transition: color 180ms ease, transform 180ms var(--card-ease);
-}
-
-.home-signal-panel {
-  min-width: 0;
-  padding-top: 1rem;
-  border-top: 2px solid var(--home-tide);
-}
-
-.home-signal-panel:last-child { border-color: var(--home-coral); }
-
-.home-signal-list {
-  display: grid;
-  margin-top: 0.4rem;
-}
-
-.home-signal-list > a {
-  display: grid;
-  grid-template-columns: 2.1rem minmax(0, 0.8fr) minmax(0, 1.2fr);
-  gap: 0.7rem;
-  align-items: center;
-  min-width: 0;
-  min-height: 3.6rem;
-  padding: 0.65rem 0;
-  border-bottom: 1px solid var(--flow-line);
-  color: var(--home-ink);
-  text-decoration: none;
-  transition: color 180ms ease, transform 180ms var(--card-ease), background-color 180ms ease;
-}
-
-.home-signal-list > a > span:first-child {
-  color: var(--home-brass);
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 0.7rem;
-}
-
-.home-signal-list strong,
-.home-signal-list small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-signal-list strong { font-family: var(--display-font); font-size: 0.92rem; }
-.home-signal-list small { color: var(--home-muted); font-size: 0.65rem; }
-.home-signal-list .signal-light { display: block; width: 0.46rem; }
-
-.home-profile-strip {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1.35fr) minmax(0, 0.9fr) auto;
-  gap: 1rem;
-  align-items: center;
-  min-width: 0;
-  padding: 1.25rem 0;
-  border-top: 1px solid var(--flow-line);
-  border-bottom: 1px solid var(--flow-line);
-  color: var(--home-ink);
-  text-decoration: none;
-  transition: transform 200ms var(--card-ease), border-color 200ms ease;
-}
-
-.home-profile-copy,
-.home-profile-facts {
-  display: grid;
-  gap: 0.25rem;
-  min-width: 0;
-}
-
-.home-profile-copy strong,
-.home-profile-copy small,
-.home-profile-facts b,
-.home-profile-facts small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.home-profile-copy strong { font-family: var(--display-font); font-size: 1.05rem; }
-.home-profile-copy small,
-.home-profile-facts small { color: var(--home-muted); font-size: 0.66rem; }
-.home-profile-facts b { color: var(--home-sage); font-size: 0.74rem; }
-.home-profile-action { color: var(--home-brass); font-size: 0.68rem; white-space: nowrap; transition: transform 180ms var(--card-ease); }
-
-@media (hover: hover) and (pointer: fine) {
-  .home-featured-log:hover::before,
-  .home-featured-log:focus-visible::before { opacity: 1; transform: translateX(0); }
-  .home-section-heading > a:hover,
-  .home-section-heading > a:focus-visible { color: var(--home-brass); transform: translateX(0.15rem); }
-  .home-article-row:hover,
-  .home-article-row:focus-visible { background: rgba(255, 248, 230, 0.035); transform: translateX(0.35rem); }
-  .home-article-row:hover::before,
-  .home-article-row:focus-visible::before { opacity: 1; transform: scaleY(1); }
-  .home-category-lines a:hover,
-  .home-category-lines a:focus-visible { color: var(--home-ink); transform: translateX(0.3rem); }
-  .home-tag-line a:hover,
-  .home-tag-line a:focus-visible { color: var(--home-brass); transform: translateY(-0.1rem); }
-  .home-signal-list > a:hover,
-  .home-signal-list > a:focus-visible { background: rgba(255, 248, 230, 0.035); transform: translateX(0.3rem); }
-  .home-profile-strip:hover .home-profile-action,
-  .home-profile-strip:focus-visible .home-profile-action { transform: translateX(0.2rem); }
-  .home-profile-strip:hover,
-  .home-profile-strip:focus-visible { border-color: rgba(247, 201, 81, 0.42); }
-}
-
-@keyframes home-flow-reveal {
-  from { opacity: 0; transform: translate3d(0, 1.2rem, 0); }
-  70% { opacity: 1; transform: translate3d(0, -0.12rem, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-
-@media (max-width: 900px) {
-  .home-lead-row { grid-template-columns: minmax(0, 1fr); }
-  .home-voyage-status { padding: 1.5rem 0 1.7rem; border-top: 1px solid var(--flow-line); border-left: 0; }
-  .home-reading-layout { grid-template-columns: minmax(0, 1fr); gap: 2.8rem; }
-  .home-index-panel { padding-left: 0; border-top: 1px solid var(--flow-line); border-left: 0; padding-top: 1.5rem; }
-}
-
-@media (max-width: 620px) {
-  .home-content-flow { gap: 3rem; }
-  .home-featured-log { min-height: 17rem; padding: 1.7rem 0; }
-  .home-featured-log h3 { font-size: clamp(2.15rem, 12vw, 3.3rem); }
-  .home-status-grid { gap: 0.4rem; }
-  .home-article-row { grid-template-columns: 1.8rem minmax(0, 1fr) auto; gap: 0.55rem; }
-  .home-article-row time { grid-column: 2; grid-row: 2; }
-  .home-article-row > div { grid-column: 2; grid-row: 1; }
-  .home-article-likes { grid-column: 3; grid-row: 1 / span 2; }
-  .home-signal-panel { padding-top: 0.8rem; }
-  .home-signal-list > a { grid-template-columns: 1.4rem minmax(0, 1fr); }
-  .home-signal-list > a small { grid-column: 2; }
-  .home-profile-strip { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .home-profile-facts { display: none; }
-  .home-profile-strip > i { font-size: 0.62rem; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .cards-motion-ready .home-reveal,
-  .home-featured-log::before,
-  .home-section-heading > a,
-  .home-article-row,
-  .home-article-row::before,
-  .home-category-lines a,
-  .home-tag-line a,
-  .home-signal-list > a,
-  .home-profile-strip,
-  .home-profile-action {
-    animation: none;
-    transition: none;
-  }
-}
-
-/* 2026 首页内容区：紧凑的航海日志工作台。 */
-.content-section {
-  max-width: 1220px;
-  padding: 3rem 1.5rem 5rem;
-}
-
-.compact-board-heading {
-  display: flex;
-  gap: 1rem;
-  align-items: baseline;
-  justify-content: space-between;
-  margin-bottom: 1rem;
-  padding: 0 0.15rem;
-}
-
-.compact-board-heading h2 {
-  font-size: 1.55rem;
-  line-height: 1.2;
-}
-
-.compact-board-heading span {
-  color: rgba(255, 248, 230, 0.62);
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 0.68rem;
-}
-
-.home-content-flow {
-  --flow-line: rgba(213, 240, 235, 0.16);
-  --flow-line-active: rgba(131, 215, 203, 0.52);
-  --flow-glass: rgba(5, 20, 29, 0.68);
-  --flow-glass-strong: rgba(5, 20, 29, 0.82);
-  display: grid;
-  gap: 1rem;
-  overflow: clip;
-}
-
-.home-featured-log,
-.home-voyage-status,
-.home-reading-feed,
-.home-index-panel,
-.home-signal-panel,
-.home-profile-strip {
-  border: 1px solid var(--flow-line);
-  border-radius: 6px;
-  background:
-    linear-gradient(145deg, rgba(255, 255, 255, 0.055), transparent 38%),
-    var(--flow-glass);
-  box-shadow:
-    0 1.25rem 3.5rem rgba(0, 0, 0, 0.2),
-    inset 0 1px 0 rgba(255, 255, 255, 0.045);
-  backdrop-filter: blur(15px) saturate(112%);
-}
-
-.home-reveal {
-  --reveal-x: 0;
-  --reveal-y: 1.15rem;
-  --reveal-scale: 0.985;
-}
-
-.home-voyage-status.home-reveal,
-.home-index-panel.home-reveal,
-.home-profile-strip.home-reveal {
-  --reveal-x: 1rem;
-  --reveal-y: 0;
-}
-
-.cards-motion-ready .home-reveal:not(.card-visible) {
-  opacity: 0;
-  transform: translate3d(var(--reveal-x), var(--reveal-y), 0) scale(var(--reveal-scale));
-}
-
-.cards-motion-ready .home-reveal.card-visible {
-  animation: home-console-reveal 620ms var(--card-ease) var(--reveal-delay, 0ms) backwards;
-}
-
-.home-lead-row {
-  grid-template-columns: minmax(0, 1.45fr) minmax(19rem, 0.72fr);
-  gap: 1rem;
-  border: 0;
-}
-
-.home-featured-log {
-  min-height: 19rem;
-  overflow: hidden;
-  justify-content: flex-end;
-  padding: 2rem;
-}
-
-.home-featured-log::before {
-  right: -8%;
-  bottom: -42%;
-  left: 26%;
-  width: auto;
-  height: 20rem;
-  background: radial-gradient(circle, rgba(230, 111, 82, 0.18), transparent 66%);
-  opacity: 0.68;
-  transform: translate3d(0, 0.7rem, 0);
-}
-
-.home-panel-heading,
-.home-status-heading {
-  display: flex;
-  gap: 0.6rem;
-  align-items: center;
-}
-
-.home-panel-heading {
-  justify-content: space-between;
-  margin-bottom: auto;
-  padding-bottom: 1.4rem;
-  border-bottom: 1px solid rgba(213, 240, 235, 0.12);
-}
-
-.home-panel-heading strong,
-.home-panel-heading time,
-.home-profile-name {
-  color: var(--home-brass);
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 0.65rem;
-  font-weight: 700;
-}
-
-.home-panel-heading time {
-  color: var(--home-muted);
-  font-weight: 500;
-}
-
-.home-featured-log h3 {
-  max-width: 42rem;
-  margin: 1.7rem 0 0;
-  font-size: clamp(2rem, 4.2vw, 3.8rem);
-  line-height: 1.08;
-}
-
-.home-featured-log p {
-  display: -webkit-box;
-  overflow: hidden;
-  max-width: 42rem;
-  margin-top: 0.8rem;
-  color: rgba(255, 248, 230, 0.7);
-  line-height: 1.65;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.home-featured-meta {
-  margin-top: 1.1rem;
-}
-
-.home-voyage-status {
-  align-content: start;
-  gap: 0.75rem;
-  padding: 1.35rem;
-  border-left: 1px solid var(--flow-line);
-}
-
-.home-status-heading {
-  justify-content: space-between;
-  padding-bottom: 0.75rem;
-  border-bottom: 1px solid rgba(213, 240, 235, 0.12);
-}
-
-.home-status-heading h3,
-.home-section-heading h3 {
-  margin: 0;
-  font-family: var(--display-font);
-  font-size: 1rem;
-  line-height: 1.3;
-}
-
-.home-writing-status {
-  margin-top: 0.2rem;
-  font-size: 1.15rem;
-}
-
-.home-clock-line {
-  gap: 0.45rem 0.7rem;
-}
-
-.home-clock-line .time-digits {
-  font-size: clamp(1.55rem, 3vw, 2.15rem);
-}
-
-.home-status-grid {
-  gap: 0;
-  padding-top: 0.75rem;
-}
-
-.home-status-grid span {
-  padding: 0 0.55rem;
-  border-left: 1px solid rgba(213, 240, 235, 0.12);
-}
-
-.home-status-grid span:first-child {
-  padding-left: 0;
-  border-left: 0;
-}
-
-.home-status-grid b {
-  font-size: 0.94rem;
-}
-
-.home-visitor-line {
-  margin-top: auto;
-  padding-top: 0.75rem;
-}
-
-.home-reading-layout {
-  grid-template-columns: minmax(0, 1.55fr) minmax(17rem, 0.62fr);
-  gap: 1rem;
-}
-
-.home-reading-feed,
-.home-index-panel,
-.home-signal-panel {
-  min-width: 0;
-  padding: 1.25rem;
-}
-
-.home-index-panel {
-  border-left: 1px solid var(--flow-line);
-}
-
-.home-section-heading {
-  min-height: 2.15rem;
-  padding-bottom: 0.75rem;
-}
-
-.home-section-heading > a {
-  color: rgba(255, 248, 230, 0.62);
-}
-
-.home-article-row {
-  grid-template-columns: 2rem 4.6rem minmax(0, 1fr) auto;
-  min-height: 4.65rem;
-  padding: 0.62rem 0;
-}
-
-.home-article-row strong {
-  font-size: 0.96rem;
-}
-
-.home-category-lines a {
-  padding: 0.55rem 0;
-}
-
-.home-tag-line {
-  gap: 0.4rem;
-  margin-top: 0.9rem;
-}
-
-.home-tag-line a {
-  padding: 0.25rem 0.42rem;
-  border: 1px solid rgba(131, 215, 203, 0.18);
-  border-radius: 4px;
-  background: rgba(131, 215, 203, 0.055);
-}
-
-.home-lower-deck {
-  display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(17rem, 0.72fr);
-  gap: 1rem;
-  min-width: 0;
-}
-
-.home-discovery-layout {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
-}
-
-.home-signal-panel {
-  border-top: 1px solid var(--flow-line);
-}
-
-.home-signal-panel:last-child {
-  border-color: var(--flow-line);
-}
-
-.home-signal-list > a {
-  grid-template-columns: 1.6rem minmax(0, 0.8fr) minmax(0, 1.2fr);
-  min-height: 3.35rem;
-  padding: 0.5rem 0;
-}
-
-.home-profile-strip {
-  position: relative;
-  grid-template-columns: auto minmax(0, 1fr);
-  grid-template-rows: auto auto auto;
-  align-content: center;
-  padding: 1.25rem;
-  border-top: 1px solid var(--flow-line);
-  border-bottom: 1px solid var(--flow-line);
-}
-
-.home-profile-strip .home-profile-avatar {
-  grid-row: 1 / span 2;
-}
-
-.home-profile-copy {
-  gap: 0.3rem;
-}
-
-.home-profile-copy small {
-  display: -webkit-box;
-  overflow: hidden;
-  white-space: normal;
-  line-height: 1.55;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.home-profile-facts {
-  grid-column: 1 / -1;
-  padding-top: 0.85rem;
-  border-top: 1px solid rgba(213, 240, 235, 0.12);
-}
-
-.home-profile-action {
-  position: absolute;
-  right: 1.25rem;
-  bottom: 1.25rem;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .home-featured-log,
-  .home-voyage-status,
-  .home-reading-feed,
-  .home-index-panel,
-  .home-signal-panel,
-  .home-profile-strip {
-    transition:
-      transform 280ms var(--card-ease),
-      border-color 240ms ease,
-      box-shadow 280ms ease,
-      background-color 240ms ease;
-  }
-
-  .home-featured-log:hover,
-  .home-featured-log:focus-visible,
-  .home-voyage-status:hover,
-  .home-reading-feed:hover,
-  .home-index-panel:hover,
-  .home-signal-panel:hover,
-  .home-profile-strip:hover,
-  .home-profile-strip:focus-visible {
-    border-color: var(--flow-line-active);
-    box-shadow:
-      0 1.65rem 4rem rgba(0, 0, 0, 0.27),
-      0 0 1.5rem rgba(131, 215, 203, 0.07),
-      inset 0 1px 0 rgba(255, 255, 255, 0.07);
-    transform: translateY(-0.22rem);
-  }
-
-  .home-featured-log:hover::before,
-  .home-featured-log:focus-visible::before {
-    opacity: 0.95;
-    transform: translate3d(0, 0, 0);
-  }
-
-  .home-tag-line a:hover,
-  .home-tag-line a:focus-visible {
-    border-color: rgba(247, 201, 81, 0.5);
-    background: rgba(247, 201, 81, 0.09);
-  }
-}
-
-@keyframes home-console-reveal {
-  from {
-    opacity: 0;
-    transform: translate3d(var(--reveal-x), var(--reveal-y), 0) scale(var(--reveal-scale));
-    filter: blur(5px);
-  }
-  72% {
-    opacity: 1;
-    filter: blur(0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-    filter: blur(0);
-  }
-}
-
-@media (max-width: 960px) {
-  .home-lead-row,
-  .home-reading-layout,
-  .home-lower-deck {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .home-profile-strip {
-    grid-template-columns: auto minmax(0, 1.2fr) minmax(13rem, 0.8fr) auto;
-    grid-template-rows: auto;
-  }
-
-  .home-profile-strip .home-profile-avatar {
-    grid-row: auto;
-  }
-
-  .home-profile-facts {
-    grid-column: auto;
-    padding-top: 0;
-    border-top: 0;
-  }
-
-  .home-profile-action {
-    position: static;
-  }
-}
-
-@media (max-width: 680px) {
-  .content-section {
-    padding: 2.2rem 0.8rem 3.6rem;
-  }
-
-  .compact-board-heading {
-    align-items: flex-end;
-  }
-
-  .compact-board-heading h2 {
-    font-size: 1.35rem;
-  }
-
-  .home-content-flow {
-    gap: 0.7rem;
-  }
-
-  .home-lead-row,
-  .home-reading-layout,
-  .home-lower-deck,
-  .home-discovery-layout {
-    gap: 0.7rem;
-  }
-
-  .home-featured-log {
-    min-height: 15.5rem;
-    padding: 1.15rem;
-  }
-
-  .home-featured-log::before {
-    display: none;
-  }
-
-  .home-featured-log {
-    overflow: clip;
-  }
-
-  .home-featured-log::after {
-    display: none;
-  }
-
-  .home-featured-log h3 {
-    margin-top: 1.15rem;
-    font-size: 2rem;
-  }
-
-  .home-voyage-status,
-  .home-reading-feed,
-  .home-index-panel,
-  .home-signal-panel,
-  .home-profile-strip {
-    padding: 1rem;
-  }
-
-  .home-article-row {
-    grid-template-columns: 1.5rem minmax(0, 1fr) auto;
-  }
-
-  .home-article-row time {
-    grid-column: 2;
-  }
-
-  .home-discovery-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .home-profile-strip {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-  }
-
-  .home-profile-facts {
-    display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .cards-motion-ready .home-reveal,
-  .home-featured-log,
-  .home-voyage-status,
-  .home-reading-feed,
-  .home-index-panel,
-  .home-signal-panel,
-  .home-profile-strip {
-    animation: none;
-    transition: none;
-    filter: none;
-  }
-}
-</style>
-
-<style scoped>
-/* 重新组织首屏之后的内容，不改变 hero 区域。 */
-.home-next-stops {
-  display: grid;
-  grid-template-columns: minmax(10rem, .8fr) repeat(auto-fit, minmax(9.5rem, 1fr));
-  gap: 0;
-  overflow: hidden;
-  border: 1px solid var(--flow-line);
-  border-radius: 8px;
-  background: var(--flow-glass);
-  box-shadow: 0 1.25rem 3.5rem rgba(0,0,0,.2), inset 0 1px 0 rgba(255,255,255,.045);
-  backdrop-filter: blur(15px) saturate(112%);
-}
-.home-next-stops-heading {
-  display: grid;
-  align-content: center;
-  gap: .25rem;
-  min-height: 5.4rem;
-  padding: .9rem 1rem;
-  border-right: 1px solid var(--flow-line);
-}
-.home-next-stops-heading .panel-kicker { margin: 0; color: var(--home-tide); font-size: .63rem; }
-.home-next-stops-heading h3 { margin: 0; color: var(--home-ink); font-family: var(--display-font); font-size: 1.05rem; }
-.home-next-stops-heading small { color: var(--home-soft); font-size: .62rem; }
-.home-next-stops > a {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: .65rem;
-  align-items: center;
-  min-height: 5.4rem;
-  padding: .7rem .8rem;
-  border-right: 1px solid var(--flow-line);
-  color: var(--home-ink);
-  text-decoration: none;
-  transition: background-color 180ms ease, transform 180ms var(--card-ease);
-}
-.home-next-stops > a:last-child { border-right: 0; }
-.home-next-stops > a > span { display: grid; gap: .2rem; min-width: 0; }
-.home-next-stops strong { font-size: .84rem; }
-.home-next-stops small { color: var(--home-muted); font-size: .62rem; line-height: 1.45; }
-.home-next-stops .home-route-icon { width: 1.6rem; flex: 0 0 auto; }
-.home-next-stops .tone-brass .home-route-icon { color: var(--home-brass); }
-.home-next-stops .tone-tide .home-route-icon { color: var(--home-tide); }
-.home-next-stops .tone-sage .home-route-icon { color: var(--home-sage); }
-.home-next-stops .tone-coral .home-route-icon { color: var(--home-coral); }
-.home-section-heading > div { display: grid; gap: .25rem; }
-.home-section-heading .panel-kicker { margin: 0; color: var(--home-tide); font-size: .6rem; }
-.home-lower-deck { grid-template-columns: minmax(0, 1fr); }
-.home-discovery-layout { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.home-guestbook-panel { border-color: rgba(230,111,82,.28); }
-.home-guestbook-panel > p { max-width: 22rem; margin: .95rem 0 1.15rem; color: var(--home-muted); font-size: .8rem; line-height: 1.7; }
-.home-guestbook-list { margin: .45rem 0 1rem; padding: 0; list-style: none; }
-.home-guestbook-list li { padding: .65rem 0; border-bottom: 1px solid var(--flow-line); }
-.home-guestbook-list li > div { display: flex; align-items: baseline; justify-content: space-between; gap: .65rem; }
-.home-guestbook-list strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--home-ink); font-size: .8rem; }
-.home-guestbook-list time { flex-shrink: 0; color: var(--home-muted); font-size: .65rem; }
-.home-guestbook-list p { display: -webkit-box; margin: .35rem 0 0; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--home-muted); font-size: .8rem; line-height: 1.7; white-space: pre-line; }
-.home-guestbook-retry { margin: 0 0 1rem; padding: .4rem .65rem; border: 1px solid var(--flow-line); border-radius: 4px; background: transparent; color: var(--home-brass); font: inherit; font-size: .8rem; cursor: pointer; }
-.home-guestbook-action { display: inline-flex; gap: .4rem; align-items: center; color: var(--home-brass); font-size: .76rem; font-weight: 800; text-decoration: none; }
-.home-guestbook-action:hover, .home-guestbook-action:focus-visible { color: var(--home-coral); }
-@media (hover: hover) and (pointer: fine) {
-  .home-next-stops > a:hover, .home-next-stops > a:focus-visible { background: rgba(131,215,203,.08); transform: translateY(-.12rem); }
-}
-@media (max-width: 960px) { .home-discovery-layout { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@media (max-width: 680px) {
-  .home-next-stops { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .home-next-stops-heading { grid-column: 1 / -1; min-height: 3.7rem; border-right: 0; border-bottom: 1px solid var(--flow-line); }
-  .home-next-stops > a { min-height: 4.35rem; border-bottom: 1px solid var(--flow-line); }
-  .home-next-stops > a:nth-last-child(-n + 2) { border-bottom: 0; }
-  .home-next-stops > a:nth-child(odd) { border-right: 0; }
-  .home-discovery-layout { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 440px) {
-  .home-next-stops { grid-template-columns: minmax(0, 1fr); }
-  .home-next-stops > a, .home-next-stops > a:nth-child(odd) { border-right: 0; border-bottom: 1px solid var(--flow-line); }
-  .home-next-stops > a:last-child { border-bottom: 0; }
-}
-@media (prefers-reduced-motion: reduce) { .home-next-stops > a, .home-guestbook-action { transition: none; } }
 </style>
