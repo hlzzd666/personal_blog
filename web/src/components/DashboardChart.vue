@@ -1,41 +1,73 @@
-<script setup lang="ts">
-import { onMounted, onBeforeUnmount, ref, watch } from "vue";
-import { init, use, type EChartsCoreOption, type EChartsType } from "echarts/core";
-import { BarChart, PieChart, TreemapChart, HeatmapChart } from "echarts/charts";
-import { GridComponent, LegendComponent, TooltipComponent, CalendarComponent, VisualMapComponent, GraphicComponent, AriaComponent } from "echarts/components";
+<script lang="ts">
+import { use } from "echarts/core";
+import { BarChart, LineChart, PieChart, TreemapChart, HeatmapChart } from "echarts/charts";
+import {
+  GridComponent, LegendComponent, TooltipComponent, CalendarComponent, VisualMapComponent,
+  GraphicComponent, AriaComponent, MarkPointComponent, PolarComponent,
+} from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 
-use([BarChart, PieChart, TreemapChart, HeatmapChart, GridComponent, LegendComponent, TooltipComponent, CalendarComponent, VisualMapComponent, GraphicComponent, AriaComponent, CanvasRenderer]);
-export type ChartSelection = { name: string; data: unknown; value: unknown; seriesName?: string };
-const props = withDefaults(defineProps<{ option: EChartsCoreOption; label: string; empty?: boolean; emptyText?: string }>(), { emptyText: "暂无文章" });
+use([
+  BarChart, LineChart, PieChart, TreemapChart, HeatmapChart, GridComponent, LegendComponent,
+  TooltipComponent, CalendarComponent, VisualMapComponent, GraphicComponent, AriaComponent,
+  MarkPointComponent, PolarComponent, CanvasRenderer,
+]);
+
+export type ChartSelection = { name: string; data: unknown; value: unknown };
+</script>
+
+<script setup lang="ts">
+import { onMounted, onBeforeUnmount, ref, watch } from "vue";
+import { init, type EChartsCoreOption, type EChartsType } from "echarts/core";
+
+const props = defineProps<{ option?: EChartsCoreOption; label: string }>();
 const emit = defineEmits<{ select: [selection: ChartSelection] }>();
 const root = ref<HTMLElement>();
 let chart: EChartsType | undefined;
 let observer: ResizeObserver | undefined;
-onMounted(() => {
-  if (!root.value) return;
+let frame = 0;
+
+function measure() {
+  if (!root.value || !root.value.clientWidth || !root.value.clientHeight || !props.option) return;
+  if (chart) {
+    chart.resize();
+    return;
+  }
   chart = init(root.value, undefined, { renderer: "canvas", devicePixelRatio: Math.min(window.devicePixelRatio, 2) });
   chart.setOption(props.option);
-  chart.on("click", (event) => emit("select", { name: String(event.name ?? ""), data: event.data, value: event.value, seriesName: event.seriesName }));
-  observer = new ResizeObserver(() => chart?.resize());
-  observer.observe(root.value);
-});
+  chart.on("click", (event) => emit("select", { name: String(event.name ?? ""), data: event.data, value: event.value }));
+}
+
+function scheduleMeasure() {
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(measure);
+}
+
 watch(() => props.option, (option) => {
-  chart?.setOption(option, { notMerge: true });
-  if (props.empty) root.value?.setAttribute("aria-label", `${props.label}，${props.emptyText}`);
+  if (!option) {
+    chart?.dispose();
+    chart = undefined;
+  } else if (chart) {
+    chart.setOption(option, { notMerge: true });
+  } else {
+    scheduleMeasure();
+  }
+}, { flush: "post" });
+
+onMounted(() => {
+  if (!root.value) return;
+  observer = new ResizeObserver(scheduleMeasure);
+  observer.observe(root.value);
+  scheduleMeasure();
 });
-onBeforeUnmount(() => { observer?.disconnect(); chart?.dispose(); });
+
+onBeforeUnmount(() => {
+  cancelAnimationFrame(frame);
+  observer?.disconnect();
+  chart?.dispose();
+});
 </script>
 
 <template>
-  <div class="dashboard-chart-wrap">
-    <div ref="root" class="dashboard-chart" role="img" :aria-label="label"></div>
-    <span v-if="empty" class="dashboard-chart-empty">{{ emptyText }}</span>
-  </div>
+  <div ref="root" class="dashboard-chart" role="img" :aria-label="label"></div>
 </template>
-
-<style scoped>
-.dashboard-chart-wrap { width: 100%; height: 100%; min-height: 0; position: relative; }
-.dashboard-chart { width: 100%; height: 100%; }
-.dashboard-chart-empty { position: absolute; inset: 0; display: grid; place-items: center; color: #56747c; background: rgba(235,244,239,.7); font-size: 14px; pointer-events: none; }
-</style>

@@ -16,7 +16,15 @@ from backend.app.core.config import settings
 from backend.app.schemas.auth import AdminLoginRequest, AdminSessionResponse
 from backend.app.schemas.about_profile import AboutProfileResponse, AboutProfileUpdate
 from backend.app.schemas.common import ApiResponse
+from backend.app.schemas.dashboard import (
+    DashboardArticleListResponse,
+    DashboardArticleScope,
+    DashboardLengthBucket,
+    DashboardOverviewResponse,
+    DashboardViewsBucket,
+)
 from backend.app.schemas.site_settings import SiteSettings, SiteSettingsUpdate
+from backend.app.services.dashboard import get_dashboard_articles, get_dashboard_overview
 from backend.app.services.site_settings import get_site_settings, update_site_settings
 from backend.app.schemas.visitor_location import VisitorLocation
 from backend.app.schemas.visitor_record import (
@@ -1337,6 +1345,60 @@ def delete_manage_note(
         raise HTTPException(status_code=404, detail="动态不存在")
     delete_note(session, note)
     return build_success_response(request, {"id": note_id}, message="动态已删除")
+
+
+@router.get(
+    "/dashboard/overview",
+    tags=["dashboard"],
+    response_model=ApiResponse[DashboardOverviewResponse],
+)
+def read_dashboard_overview(
+    request: Request,
+    year: int | None = Query(default=None, ge=1970, le=2100),
+    session: Session = Depends(get_db_session),
+) -> ApiResponse[DashboardOverviewResponse]:
+    return build_success_response(request, get_dashboard_overview(session, year=year))
+
+
+@router.get(
+    "/dashboard/articles",
+    tags=["dashboard"],
+    response_model=ApiResponse[DashboardArticleListResponse],
+)
+def read_dashboard_articles(
+    request: Request,
+    year: int | None = Query(default=None, ge=1970, le=2100),
+    scope: DashboardArticleScope = Query(default="cumulative"),
+    month: int | None = Query(default=None, ge=1, le=12),
+    category: str | None = Query(default=None),
+    tag: str | None = Query(default=None),
+    series_id: int | None = Query(default=None, ge=1),
+    series_only: bool = Query(default=False),
+    length_bucket: DashboardLengthBucket | None = Query(default=None),
+    views_bucket: DashboardViewsBucket | None = Query(default=None),
+    date_value: str | None = Query(default=None, alias="date", pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"),
+    q: str | None = Query(default=None, max_length=120),
+    session: Session = Depends(get_db_session),
+) -> ApiResponse[DashboardArticleListResponse]:
+    try:
+        published_date = date.fromisoformat(date_value) if date_value is not None else None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="发布日期必须为有效的 YYYY-MM-DD 日期") from error
+    result = get_dashboard_articles(
+        session,
+        year=year,
+        scope=scope,
+        month=month,
+        category=category,
+        tag=tag,
+        series_id=series_id,
+        series_only=series_only,
+        length_bucket=length_bucket,
+        views_bucket=views_bucket,
+        published_date=published_date,
+        q=q,
+    )
+    return build_success_response(request, result)
 
 
 @router.get(
