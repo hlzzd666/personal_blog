@@ -26,8 +26,6 @@ let articleNavigationResetFrame: number | undefined;
 let loadingBrand = false;
 
 const brand = computed(() => props.brand ?? loadedBrand.value);
-const readingActive = computed(() => /^\/(articles|series|notes)(\/|$)/.test(route.path));
-const voyageActive = computed(() => route.path === "/dashboard" || route.path.startsWith("/gallery"));
 const usesLightSurface = computed(() => route.path === "/privacy" || route.path === "/guestbook" || /^\/articles\/[^/]+/.test(route.path));
 const usesNightSurface = computed(() => route.path === "/about");
 const usesSystemSurface = computed(() => route.path === "/icons");
@@ -192,7 +190,7 @@ onBeforeUnmount(() => {
     <RouterLink class="brand" :to="{ path: '/', hash: '#hero' }" @click="closeMenus">{{ brand }}</RouterLink>
     <nav class="main-nav" aria-label="主导航" @click.stop>
       <RouterLink class="nav-primary-link" :to="{ path: '/', hash: '#hero' }" @click="closeMenus"><OceanIcon name="home" :size="18" />首页</RouterLink>
-      <div class="nav-menu-group" :class="{ open: openMenu === 'reading', active: readingActive, suppressed: suppressedMenu === 'reading' }" @pointerleave="releaseSuppressedMenu('reading')">
+      <div class="nav-menu-group" :class="{ open: openMenu === 'reading', suppressed: suppressedMenu === 'reading' }" @pointerleave="releaseSuppressedMenu('reading')">
         <button class="nav-group-trigger" type="button" :aria-expanded="openMenu === 'reading'" aria-haspopup="true" @click="toggleMenu('reading')">
           <OceanIcon name="archive" :size="18" />阅读<span class="iconfont nav-group-icon" aria-hidden="true">&#xe64e;</span>
         </button>
@@ -202,7 +200,7 @@ onBeforeUnmount(() => {
           <RouterLink to="/notes" role="menuitem" @click="handleMenuSelection('reading', $event)"><OceanIcon name="notes" :size="18" /><span><b>动态</b><small>接收最近的简短信号</small></span></RouterLink>
         </div>
       </div>
-      <div class="nav-menu-group" :class="{ open: openMenu === 'voyage', active: voyageActive, suppressed: suppressedMenu === 'voyage' }" @pointerleave="releaseSuppressedMenu('voyage')">
+      <div class="nav-menu-group" :class="{ open: openMenu === 'voyage', suppressed: suppressedMenu === 'voyage' }" @pointerleave="releaseSuppressedMenu('voyage')">
         <button class="nav-group-trigger" type="button" :aria-expanded="openMenu === 'voyage'" aria-haspopup="true" @click="toggleMenu('voyage')">
           <OceanIcon name="favorite" :size="18" />航海<span class="iconfont nav-group-icon" aria-hidden="true">&#xe64e;</span>
         </button>
@@ -302,28 +300,6 @@ onBeforeUnmount(() => {
   background: #276f6d;
   box-shadow: none;
 }
-.floating-nav.light-surface .nav-primary-link:hover,
-.floating-nav.light-surface .nav-primary-link:focus-visible,
-.floating-nav.light-surface .nav-group-trigger:hover,
-.floating-nav.light-surface .nav-group-trigger:focus-visible,
-.floating-nav.light-surface .nav-menu-group.active .nav-group-trigger,
-.floating-nav.light-surface .nav-menu-group.open .nav-group-trigger,
-.floating-nav.light-surface .nav-search-button:hover,
-.floating-nav.light-surface .nav-search-button:focus-visible,
-.floating-nav.light-surface .nav-primary-link.router-link-active {
-  color: #276f6d;
-}
-.floating-nav.system-surface .nav-primary-link:hover,
-.floating-nav.system-surface .nav-primary-link:focus-visible,
-.floating-nav.system-surface .nav-group-trigger:hover,
-.floating-nav.system-surface .nav-group-trigger:focus-visible,
-.floating-nav.system-surface .nav-menu-group.active .nav-group-trigger,
-.floating-nav.system-surface .nav-menu-group.open .nav-group-trigger,
-.floating-nav.system-surface .nav-search-button:hover,
-.floating-nav.system-surface .nav-search-button:focus-visible,
-.floating-nav.system-surface .nav-primary-link.router-link-active {
-  color: #276f6d;
-}
 .floating-nav.revealing::before {
   animation: nav-glass-fade 1.2s ease both;
 }
@@ -382,12 +358,6 @@ nav > a:focus-visible::before,
 .nav-search-button:focus-visible::before {
   right: 0;
   left: 0;
-}
-nav > a:hover,
-nav > a:focus-visible,
-.nav-search-button:hover,
-.nav-search-button:focus-visible {
-  color: #ffd36f;
 }
 .nav-search-button {
   padding-right: 0;
@@ -448,19 +418,6 @@ nav > a:focus-visible,
   .floating-nav.system-surface .nav-search-button::before {
     background: #f0c162;
   }
-  .floating-nav.system-surface .nav-primary-link:hover,
-  .floating-nav.system-surface .nav-primary-link:focus-visible,
-  .floating-nav.system-surface .nav-group-trigger:hover,
-  .floating-nav.system-surface .nav-group-trigger:focus-visible,
-  .floating-nav.system-surface .nav-menu-group.active .nav-group-trigger,
-  .floating-nav.system-surface .nav-menu-group.open .nav-group-trigger,
-  .floating-nav.system-surface .nav-cta:hover,
-  .floating-nav.system-surface .nav-cta:focus-visible,
-  .floating-nav.system-surface .nav-search-button:hover,
-  .floating-nav.system-surface .nav-search-button:focus-visible,
-  .floating-nav.system-surface .nav-primary-link.router-link-active {
-    color: #f0c162;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .floating-nav {
@@ -480,13 +437,10 @@ nav > a:focus-visible,
 .floating-nav.light-surface::before, .floating-nav.system-surface::before { opacity: 0; }
 .brand { flex: 0 0 auto; font-size: 1rem; font-weight: 700; }
 .floating-nav.light-surface .nav-cta, .floating-nav.system-surface .nav-cta { color: #183138; text-shadow: none; }
-.floating-nav.light-surface .nav-cta:hover, .floating-nav.light-surface .nav-cta:focus-visible, .floating-nav.system-surface .nav-cta:hover, .floating-nav.system-surface .nav-cta:focus-visible { color: #276f6d; }
 .main-nav { display: flex; align-items: center; gap: 1.35rem; margin-left: auto; font-size: .95rem; font-weight: 700; }
 .nav-primary-link, .nav-group-trigger, .nav-search-button { position: relative; display: inline-flex; gap: .32rem; align-items: center; min-height: auto; padding: 0 0 .45rem; border: 0; color: #fff9ef; background: transparent; font: inherit; text-decoration: none; text-shadow: 0 2px 12px rgba(0,0,0,.25); cursor: pointer; }
 .main-nav > a::before, .nav-search-button::before { content: none; }
-.nav-primary-link::after, .nav-group-trigger::after, .nav-search-button::after, .nav-cta::after { position: absolute; right: 50%; bottom: 0; left: 50%; height: 2px; content: ""; background: var(--nav-accent); box-shadow: 0 0 .65rem color-mix(in srgb, var(--nav-accent) 50%, transparent); transition: left .28s cubic-bezier(.2,.75,.28,1), right .28s cubic-bezier(.2,.75,.28,1); }
-.nav-primary-link:hover::after, .nav-primary-link:focus-visible::after, .nav-primary-link.router-link-active::after, .nav-menu-group.active .nav-group-trigger::after, .nav-menu-group.open .nav-group-trigger::after, .nav-search-button:hover::after, .nav-search-button:focus-visible::after, .nav-cta:hover::after, .nav-cta:focus-visible::after, .nav-cta.router-link-active::after { right: 0; left: 0; }
-.nav-primary-link:hover, .nav-primary-link:focus-visible, .nav-primary-link.router-link-active, .nav-group-trigger:hover, .nav-group-trigger:focus-visible, .nav-menu-group.active .nav-group-trigger, .nav-menu-group.open .nav-group-trigger, .nav-search-button:hover, .nav-search-button:focus-visible, .nav-cta:hover, .nav-cta:focus-visible, .nav-cta.router-link-active { color: var(--nav-accent); }
+.nav-primary-link::after, .nav-group-trigger::after, .nav-search-button::after, .nav-cta::after { position: absolute; right: 50%; bottom: 0; left: 50%; height: 2px; content: ""; visibility: hidden; background: var(--nav-accent); box-shadow: 0 0 .65rem color-mix(in srgb, var(--nav-accent) 50%, transparent); }
 .nav-group-icon { display: inline-flex; margin-left: .04rem; font-size: .9rem; line-height: 1; transform: rotate(0deg); transition: transform .24s cubic-bezier(.2,.75,.28,1); }
 .nav-menu-group:hover .nav-group-icon, .nav-menu-group:focus-within .nav-group-icon, .nav-menu-group.open .nav-group-icon { transform: rotate(180deg); }
 .nav-menu-group { position: relative; }
@@ -534,7 +488,6 @@ nav > a:focus-visible,
 @media (prefers-color-scheme: dark) {
   .floating-nav.system-surface { --nav-accent: #f0c162; }
   .floating-nav.system-surface .nav-cta { color: #f6ebd4; text-shadow: 0 2px 12px rgba(0,0,0,.25); }
-  .floating-nav.system-surface .nav-cta:hover, .floating-nav.system-surface .nav-cta:focus-visible { color: #f0c162; }
   .floating-nav.system-surface .mobile-nav-panel a, .floating-nav.system-surface .mobile-nav-search { color: #f6ebd4; text-shadow: 0 2px 12px rgba(0,0,0,.25); background: rgba(255,249,239,.05); }
   .floating-nav.system-surface .mobile-nav-panel { border-color: rgba(246,235,212,.12); background: rgba(7,28,41,.98); box-shadow: 0 1.2rem 2.4rem rgba(0,0,0,.32); }
   .floating-nav.system-surface .mobile-nav-group p { color: #f0c162; }
@@ -543,7 +496,6 @@ nav > a:focus-visible,
 .floating-nav.night-surface { --nav-accent: #e2bc74; }
 .floating-nav.night-surface::before { border-bottom: 1px solid rgba(169,187,192,.14); background: rgba(6,26,34,.92); }
 .floating-nav.night-surface :is(.brand, .nav-primary-link, .nav-group-trigger, .nav-search-button, .nav-cta) { color: #f3edda; }
-.floating-nav.night-surface :is(.nav-primary-link, .nav-group-trigger, .nav-search-button, .nav-cta):is(:hover, :focus-visible, .router-link-active), .floating-nav.night-surface .nav-menu-group:is(.active, .open) .nav-group-trigger { color: var(--nav-accent); }
 .floating-nav.night-surface :is(.nav-dropdown, .mobile-nav-panel) { border-color: rgba(226,188,116,.24); background: rgba(6,26,34,.97); box-shadow: 0 1.4rem 2.8rem rgba(0,10,16,.28); }
 .floating-nav.night-surface :is(.nav-dropdown a, .mobile-nav-panel a, .mobile-nav-search, .mobile-menu-toggle) { color: #f3edda; }
 .floating-nav.night-surface :is(.nav-dropdown small, .nav-dropdown-empty) { color: #a9bbc0; }
@@ -551,5 +503,20 @@ nav > a:focus-visible,
 .floating-nav.night-surface :is(.mobile-nav-group p, .mobile-nav-search) { color: var(--nav-accent); }
 .floating-nav.night-surface .mobile-menu-toggle { border-color: rgba(169,187,192,.3); background: rgba(6,26,34,.45); }
 .floating-nav.night-surface .mobile-nav-cta { color: #061a22 !important; background: #e2bc74 !important; }
-@media (prefers-reduced-motion: reduce) { .floating-nav, .floating-nav::before, .nav-primary-link::after, .nav-group-trigger::after, .nav-search-button::after, .nav-cta::after, .nav-group-icon, .nav-dropdown, .nav-cta, .mobile-menu-toggle span { transition: none; } }
+.floating-nav :is(.nav-primary-link, .nav-group-trigger, .nav-search-button, .nav-cta):is(:hover, :focus-visible),
+.floating-nav .nav-menu-group:is(:hover, .open) .nav-group-trigger {
+  color: var(--nav-accent);
+}
+:is(.nav-primary-link, .nav-group-trigger, .nav-search-button, .nav-cta):is(:hover, :focus-visible)::after,
+.nav-menu-group:is(:hover, .open) .nav-group-trigger::after {
+  right: 0;
+  left: 0;
+  visibility: visible;
+  transition: left .28s cubic-bezier(.2,.75,.28,1), right .28s cubic-bezier(.2,.75,.28,1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .floating-nav, .floating-nav::before, .nav-group-icon, .nav-dropdown, .nav-cta, .mobile-menu-toggle span,
+  :is(.nav-primary-link, .nav-group-trigger, .nav-search-button, .nav-cta):is(:hover, :focus-visible)::after,
+  .nav-menu-group:is(:hover, .open) .nav-group-trigger::after { transition: none; }
+}
 </style>

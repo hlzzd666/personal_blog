@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 DashboardArticleScope = Literal["cumulative", "annual"]
 DashboardLengthBucket = Literal["lt_1k", "1k_3k", "3k_5k", "gte_5k"]
-DashboardViewsBucket = Literal["v_0_500", "v_500_1k", "v_1k_1500", "v_1500_2k", "v_2k_2500", "v_2500_3k", "v_3k_plus"]
+DashboardViewsBucket = Literal["v_0_20", "v_21_30", "v_31_50", "v_51_80", "v_81_100", "v_100_plus"]
 
 
 class DashboardMeta(BaseModel):

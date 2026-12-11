@@ -7,11 +7,12 @@ from heapq import nlargest, nsmallest
 from html import unescape
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import distinct, func, select
+from sqlalchemy import distinct, exists, func, select
 from sqlalchemy.orm import Session, joinedload, load_only, raiseload, selectinload
 
 from backend.app.models.article import Article, ArticleCategory, ArticleTag, ArticleTagLink
 from backend.app.models.content import Note, Series
+from backend.app.models.daily_learning import DailyLearningRun, DailyLearningSettings
 from backend.app.models.gallery import GalleryChapter, GalleryCharacter
 from backend.app.models.guestbook import GuestbookMessage
 from backend.app.models.visitor_record import VisitorRecord
@@ -54,13 +55,12 @@ LENGTH_BUCKETS: dict[DashboardLengthBucket, str] = {
     "gte_5k": "5千字及以上",
 }
 VIEWS_BUCKETS: dict[DashboardViewsBucket, str] = {
-    "v_0_500": "≤ 500 阅读",
-    "v_500_1k": "501–1,000",
-    "v_1k_1500": "1,001–1,500",
-    "v_1500_2k": "1,501–2,000",
-    "v_2k_2500": "2,001–2,500",
-    "v_2500_3k": "2,501–3,000",
-    "v_3k_plus": "> 3,000 阅读",
+    "v_0_20": "≤ 20 阅读",
+    "v_21_30": "21–30",
+    "v_31_50": "31–50",
+    "v_51_80": "51–80",
+    "v_81_100": "81–100",
+    "v_100_plus": "> 100 阅读",
 }
 DEVICE_LABELS = {"desktop": "桌面端", "mobile": "移动端", "tablet": "平板", "bot": "爬虫"}
 PUBLIC_GUESTBOOK = (GuestbookMessage.status == "approved", GuestbookMessage.deleted_at.is_(None))
@@ -263,7 +263,21 @@ def _article_query(cutoff: date, *, include_tags: bool):
             joinedload(Article.category_ref).load_only(ArticleCategory.name),
             tag_loading,
         )
-        .where(PUBLISHED_AT < datetime.combine(cutoff + timedelta(days=1), time.min))
+        .where(
+            PUBLISHED_AT < datetime.combine(cutoff + timedelta(days=1), time.min),
+            ~exists(select(Series.id).where(
+                Series.id == Article.series_id, Series.slug == "daily-learning",
+            )),
+            ~exists(select(DailyLearningSettings.id).where(
+                DailyLearningSettings.series_id.is_not(None),
+                DailyLearningSettings.series_id == Article.series_id,
+            )),
+            ~exists(select(DailyLearningSettings.id).where(
+                DailyLearningSettings.category_id.is_not(None),
+                DailyLearningSettings.category_id == Article.category_id,
+            )),
+            ~exists(select(DailyLearningRun.id).where(DailyLearningRun.article_id == Article.id)),
+        )
     )
 
 
@@ -298,19 +312,17 @@ def _length_bucket(words: int) -> DashboardLengthBucket:
 
 
 def _views_bucket(views: int) -> DashboardViewsBucket:
-    if views <= 500:
-        return "v_0_500"
-    if views <= 1000:
-        return "v_500_1k"
-    if views <= 1500:
-        return "v_1k_1500"
-    if views <= 2000:
-        return "v_1500_2k"
-    if views <= 2500:
-        return "v_2k_2500"
-    if views <= 3000:
-        return "v_2500_3k"
-    return "v_3k_plus"
+    if views <= 20:
+        return "v_0_20"
+    if views <= 30:
+        return "v_21_30"
+    if views <= 50:
+        return "v_31_50"
+    if views <= 80:
+        return "v_51_80"
+    if views <= 100:
+        return "v_81_100"
+    return "v_100_plus"
 
 
 def _rounded_average(total: int, count: int, *, scale: int = 1) -> int:
@@ -445,7 +457,15 @@ def get_dashboard_overview(session: Session, *, year: int | None) -> DashboardOv
             calendar[item.published] += 1
             calendar_views[item.published] += item.views
 
-    series = session.execute(select(Series.id, Series.slug, Series.title)).all()
+    series = session.execute(
+        select(Series.id, Series.slug, Series.title).where(
+            Series.slug != "daily-learning",
+            ~exists(select(DailyLearningSettings.id).where(
+                DailyLearningSettings.series_id.is_not(None),
+                DailyLearningSettings.series_id == Series.id,
+            )),
+        )
+    ).all()
     series_progress = [
         DashboardSeriesStat(id=series_id, slug=slug, title=title, articles=series_counts[series_id],
                             views=series_views[series_id])

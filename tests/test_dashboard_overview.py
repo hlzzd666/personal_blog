@@ -14,6 +14,7 @@ from backend.app.main import app
 from backend.app.models.article import Article, ArticleCategory, ArticleTag, ArticleTagLink
 from backend.app.models.base import Base
 from backend.app.models.content import Note, Series
+from backend.app.models.daily_learning import DailyLearningRun, DailyLearningSettings
 from backend.app.models.guestbook import GuestbookMessage
 from backend.app.models.visitor_record import VisitorRecord
 from backend.app.services.dashboard import SHANGHAI_TZ
@@ -166,6 +167,92 @@ class DashboardOverviewTest(unittest.TestCase):
         self.assertEqual(current["meta"]["cutoff_date"], "2026-06-15")
         self.assertEqual((current["kpis"]["total_articles"], current["kpis"]["annual_articles"]), (5, 1))
         self.assertEqual(current["publishing_calendar"], [{"date": "2026-06-15", "count": 1, "views": 7}])
+
+    def test_views_distribution_and_drilldown_at_bucket_boundaries(self) -> None:
+        buckets = (
+            ("v_0_20", "≤ 20 阅读", (0, 20)),
+            ("v_21_30", "21–30", (21, 30)),
+            ("v_31_50", "31–50", (31, 50)),
+            ("v_51_80", "51–80", (51, 80)),
+            ("v_81_100", "81–100", (81, 100)),
+            ("v_100_plus", "> 100 阅读", (101,)),
+        )
+        published_at = datetime(2025, 6, 15)
+        self.session.add_all([
+            Article(
+                slug=f"views-{views}", title=f"阅读量 {views}", summary="", content_markdown="正文",
+                published_at=published_at, updated_at=published_at, views=views,
+            )
+            for _, _, values in buckets
+            for views in values
+        ])
+        self.session.commit()
+
+        overview = self.get_data(OVERVIEW_URL, year=2025)
+        self.assertEqual(overview["views_distribution"], [
+            {"bucket": bucket, "label": label, "count": len(values)}
+            for bucket, label, values in buckets
+        ])
+        for bucket, _, values in buckets:
+            with self.subTest(bucket=bucket):
+                data = self.get_data(ARTICLES_URL, year=2025, views_bucket=bucket)
+                self.assertCountEqual([item["views"] for item in data["items"]], values)
+                self.assertEqual(data["total"], len(values))
+
+    def test_dashboard_excludes_daily_learning_articles_and_series(self) -> None:
+        self.seed_articles()
+        expected_overview = self.get_data(OVERVIEW_URL, year=2025)
+        expected_articles = self.get_data(ARTICLES_URL, year=2025)
+
+        default_series = Series(slug="daily-learning", title="定时问答")
+        custom_series = Series(slug="custom-learning", title="自定义问答专题")
+        learning_category = ArticleCategory(name="AI 问答")
+        self.session.add_all([default_series, custom_series, learning_category])
+        self.session.flush()
+        published_at = datetime(2025, 12, 30)
+        generated_articles = [
+            Article(
+                slug=slug, title=slug, summary="", content_markdown="字" * 6000,
+                published_at=published_at, updated_at=published_at, views=4000, likes=100,
+                category="问答分类", tags=["问答标签"], series_id=series_id,
+            )
+            for slug, series_id in (
+                ("default-learning-article", default_series.id),
+                ("custom-learning-article", custom_series.id),
+                ("historical-learning-article", None),
+            )
+        ]
+        category_only_article = Article(
+            slug="category-only-learning-article", title="仅关联问答分类", summary="", content_markdown="正文",
+            published_at=published_at, updated_at=published_at, views=37,
+            category=learning_category.name, category_ref=learning_category,
+            tag_links=[ArticleTagLink(tag=ArticleTag(name="定时问答"))],
+        )
+        self.session.add_all(generated_articles)
+        self.session.add(category_only_article)
+        self.session.flush()
+        self.session.add_all([
+            DailyLearningSettings(series_id=custom_series.id, category_id=learning_category.id),
+            DailyLearningRun(
+                run_date=published_at.date(), scheduled_for=published_at,
+                status="succeeded", article_id=generated_articles[-1].id,
+            ),
+        ])
+        self.session.commit()
+
+        self.assertEqual(self.get_data(OVERVIEW_URL, year=2025), expected_overview)
+        self.assertEqual(self.get_data(ARTICLES_URL, year=2025), expected_articles)
+        for params in ({"category": "AI 问答"}, {"tag": "定时问答"}, {"views_bucket": "v_31_50"}):
+            with self.subTest(params=params):
+                self.assertEqual(
+                    self.get_data(ARTICLES_URL, year=2025, **params), {"items": [], "total": 0},
+                )
+        for excluded_series in (default_series, custom_series):
+            with self.subTest(series=excluded_series.slug):
+                self.assertEqual(
+                    self.get_data(ARTICLES_URL, year=2025, series_id=excluded_series.id),
+                    {"items": [], "total": 0},
+                )
 
     def test_overview_includes_notes_and_public_guestbook_signals(self) -> None:
         self.session.add(Note(
